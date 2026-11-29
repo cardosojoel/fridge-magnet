@@ -35,6 +35,15 @@ func close(_ a: ClosedRange<Double>?, _ b: ClosedRange<Double>?) -> Bool {
         #expect(MDCircularProgressGeometry.segments(fraction: 1.7) == MDCircularProgressGeometry.segments(fraction: 1))
         #expect(MDCircularProgressGeometry.segments(fraction: .nan) == MDCircularProgressGeometry.segments(fraction: 0))
     }
+    @Test func indeterminateDrawsOnlyTheArcWithoutTrack() {
+        let seg = MDCircularProgressGeometry.indeterminateSegments()
+        #expect(close(seg.indicator, 0...MDCircularProgressMetrics.indeterminateSweep))
+        #expect(seg.track == nil)
+        #expect(MDCircularProgressGeometry.indeterminateSegments(sweep: .nan).indicator == nil)
+        #expect(close(MDCircularProgressGeometry.indeterminateSegments(sweep: 3).indicator, 0...1))
+        // O determinado em 0,25 continua com trilha: é o que o indeterminado não pode herdar.
+        #expect(MDCircularProgressGeometry.segments(fraction: MDCircularProgressMetrics.indeterminateSweep).track != nil)
+    }
     @Test func indeterminateMotionIsLinearAndFadeStaysInRange() {
         #expect(MDCircularProgressMotion.rotation(at: 0.25, period: 1) == 0.25)
         #expect(abs(MDCircularProgressMotion.rotation(at: 3.5, period: 1) - 0.5) < 1e-9)

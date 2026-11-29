@@ -65,6 +65,11 @@ extension View {
     /// Mostra o conteúdo como esqueleto: texto e imagens viram blocos, com pulso de opacidade (parado com
     /// "Reduzir movimento") e escondidos da acessibilidade. O app põe o rótulo de "carregando" na região.
     /// Inativo, o conteúdo fica intacto.
+    ///
+    /// Limitação conhecida: os blocos de texto e imagem têm o cinza de placeholder do sistema, e não
+    /// `MDSkeleton.fill`. Sob `.redacted` o SwiftUI desenha o placeholder com cerca de 16% de opacidade do
+    /// estilo de primeiro plano; tingir o conteúdo com `surfaceContainerHighest` (já claro) o deixaria quase
+    /// invisível sobre a superfície. Só `MDSkeletonBlock` usa `MDSkeleton.fill`; use-o onde a cor do papel importar.
     public func mdSkeleton(isActive: Bool) -> some View {
         modifier(MDSkeletonModifier(isActive: isActive))
     }

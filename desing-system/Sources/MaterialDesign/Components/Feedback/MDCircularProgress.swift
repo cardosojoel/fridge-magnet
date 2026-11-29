@@ -57,6 +57,15 @@ public enum MDCircularProgressGeometry {
         let track: ClosedRange<Double>? = f + g < 1 - g ? (f + g)...(1 - g) : nil
         return MDProgressSegments(indicator: 0...f, track: track)
     }
+
+    /// Trechos do estado indeterminado: só o arco do indicador, sem trilha (no Material o circular
+    /// indeterminado tem trilha transparente). O arco cobre `indeterminateSweep` da volta.
+    static func indeterminateSegments(
+        sweep: Double = MDCircularProgressMetrics.indeterminateSweep
+    ) -> MDProgressSegments {
+        let s = sweep.isNaN ? 0 : min(max(sweep, 0), 1)
+        return MDProgressSegments(indicator: s > 0 ? 0...s : nil, track: nil)
+    }
 }
 
 /// Tempo do movimento do arco indeterminado, em funções puras de um instante.
@@ -121,7 +130,7 @@ private struct MDCircularProgressBody: View {
     }
 
     private var indeterminate: some View {
-        let sweep = MDCircularProgressGeometry.segments(fraction: MDCircularProgressMetrics.indeterminateSweep)
+        let sweep = MDCircularProgressGeometry.indeterminateSegments()
         let period = MDCircularProgressMetrics.rotationPeriod.seconds
         return TimelineView(.animation) { context in
             let time = context.date.timeIntervalSinceReferenceDate
@@ -137,7 +146,7 @@ private struct MDCircularProgressBody: View {
     }
 }
 
-/// Estilo circular do Material para `ProgressView`. Com valor, desenha o progresso; sem valor, gira um arco.
+/// Estilo circular do Material para `ProgressView`. Com valor, desenha o progresso com trilha; sem valor, gira só o arco do indicador, sem trilha.
 /// A acessibilidade (valor e rótulo) vem do `ProgressView`.
 public struct MDCircularProgressStyle: ProgressViewStyle {
     public init() {}
