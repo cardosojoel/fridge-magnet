@@ -153,3 +153,60 @@ Nada da biblioteca entra neste repositório. Ela é baixada, auditada, compilada
    ```
 
 Trocar de variante (por exemplo, de fidelity para tonal spot) ou de semente custa mudar o `main.swift`, regenerar e ajustar o teste `seedTonesExplainThePrimaryContainers`, que fixa de propósito o que vale para as sementes de hoje (a azul fora da faixa de tom 50 a 59 e igual ao contêiner; a rosa dentro da faixa). O resto do pacote lê os papéis e não muda. O teste `fidelityKeepsSeedFamilyInPrimaryContainer` já aceita qualquer semente: se o tom dela cair entre 50 e 59, ele espera o ajuste para 49 ou 60. Regenerar é rodar de novo código de terceiros: só com autorização do Joel.
+
+## Componentes
+
+Todo texto, rótulo e texto de acessibilidade entra como parâmetro `String`: o pacote não cria texto visível. Cor vem sempre de um papel do Material (`MDRoleStyle`), nunca de uma constante solta.
+
+| Grupo | Tipos públicos | Uso básico |
+|---|---|---|
+| Cor e tema | `MDColorRole`, `MDColorScheme`, `MDTheme`, `MDRoleStyle`, `MDContrast` | `.foregroundStyle(.md(.onSurface))`, `.mdTheme(.blue)` na raiz, `.mdBackground()` |
+| Tipografia | `MDTypeRole`, `MDTypeStyle`, `MDFontWeight` | `Text(titulo).mdTypography(.titleLarge)` |
+| Forma, espaço, sombra, movimento, toque | `MDCorner`, `MDRoundedShape`, `MDSpacing`, `MDElevation`, `MDDuration`, `MDEasing`, `MDMotionSpec`, `MDTouchTarget` | `MDRoundedShape(.medium)`, `.mdShadow(.level1)`, `.mdAnimation(.indicator, value: x)`, `.mdTouchTarget()` |
+| Estado | `MDStateLayer`, `MDInteractionState`, `MDComponentColors`, `MDInteractiveSurface` | base dos controles; use direto só para criar um controle novo |
+| Ações | `MDButtonStyle`, `MDButtonLabel`, `MDIconButton`, `MDIconButtonStyle`, `MDFAB`, `MDExtendedFAB` | `Button { } label: { MDButtonLabel(title: t) }.buttonStyle(.md(.filled))` |
+| Contêineres | `MDCard`, `MDListItem`, `MDDivider`, `MDSheetHeader` | `MDCard(.filled) { ... }`, `.sheet { ... .mdSheetStyle() }` |
+| Entrada | `MDTextField`, `MDChip`, `MDInputChip`, `MDStaticChip`, `MDChipFlow`, `MDSegmentedButton` | `MDTextField(text: $t, placeholder: p, label: l)`, `MDChip(t, kind: .filter, isSelected: s) { }` |
+| Navegação | `MDNavigationDestination`, `MDNavigationBar`, `MDNavigationRail`, `MDNavigationContainer`, `MDTopAppBar` | `MDNavigationContainer(selection: $s, destinations: d) { id in ... }` |
+| Retorno | `MDCircularProgressStyle`, `MDSkeletonBlock`, `.mdSkeleton(isActive:)` | `ProgressView().progressViewStyle(.mdCircular)`, `lista.mdSkeleton(isActive: carregando)` |
+
+Exemplos de uso:
+
+```swift
+import MaterialDesign
+
+struct Exemplo: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: MDSpacing.s16) {
+            Text(titulo)
+                .mdTypography(.titleLarge)
+                .foregroundStyle(.md(.onSurface))
+            Button { salvar() } label: { MDButtonLabel(title: rotulo, systemImage: "checkmark") }
+                .buttonStyle(.md(.filled))
+        }
+        .mdBackground()
+        .mdTheme(.blue)
+    }
+}
+```
+
+`.tint(.md(...))` não compila (o parâmetro é opcional): use `.tint(MDRoleStyle(.primary))`, ou `.mdTheme(_:)`, que já faz isso.
+
+## Catálogo de depuração
+
+`MDCatalogView()` mostra todos os tokens e componentes, em quatro painéis por seção (azul e rosa, claro e escuro), com uma alternância de alto contraste no topo. O tipo só existe em build Debug (`#if DEBUG`) e some em Release; o `#Preview` do arquivo abre a tela no Xcode. O Plano B abre o catálogo pela tela da Casa. Os textos do catálogo são nomes de token, a única exceção à regra de que o pacote não cria texto visível. O catálogo não inclui o `MDNavigationContainer`, que depende da largura da tela inteira; ele se confere no app.
+
+## Desvios deliberados
+
+O pacote segue o Material 3 e se afasta dele nestes pontos, de propósito:
+
+- **Contorno de controle em `outline`**, não em `outline-variant`, para cumprir 3:1 de contraste (ver "Regras do pacote").
+- **Uma sombra por nível de elevação**: a ambiente do par do Material (opacidade 0,15), porque o SwiftUI não tem espalhamento e a ambiente é a que cresce a cada nível.
+- **Tracking 0 e fonte do sistema**: a escala é a do Material (tamanho, altura de linha e peso) sobre a fonte do sistema, sem espaçamento entre letras próprio.
+- **Alturas são mínimos** (`minHeight`), para a letra grande nunca cortar texto.
+- **Sem ripple e sem comportamentos Expressive**: só a camada de estado; sem molas, sem troca de forma ao pressionar, sem progresso ondulado.
+- **Alvo de toque de 36 no Mac** (48 no iOS e iPadOS); o desenho não muda, só a área tocável.
+- **Folhas com a alça do sistema**: `mdSheetStyle()` usa o indicador de arraste do sistema, e onde o sistema impuser vidro ou raio próprio, vale o do sistema.
+- **`emphasized` = `standard`**: a curva emphasized repete a standard, como a aproximação da web.
+- **Estilo de texto da Apple que rege cada escala**: o Material não define como o tamanho cresce com a letra grande; a escolha de `Font.TextStyle` por papel é decisão deste pacote (`MDTypeRole.style.textStyle`).
+- **Valores sem token, com a origem**: espaço interno do cartão 16 e distância entre cartões 8 (Material Components Android, `docs/components/Card.md`); recuo do título da barra superior sem ícone 16 (`MDSpacing.s16`, decisão do pacote); arco do progresso indeterminado (um quarto da volta) e período de uma volta (`extraLong4`), decisão do pacote; pulso do esqueleto (opacidade de 1,0 a 0,5, `extraLong4` com a curva standard), decisão do pacote, já que o Material não tem esqueleto.
