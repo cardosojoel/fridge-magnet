@@ -1,4 +1,5 @@
 import XCTest
+import MaterialDesign
 @testable import FridgeMagnet
 
 /// Trava por teste os valores numéricos das tabelas Spacing Scale e Native Materials &
@@ -30,5 +31,20 @@ final class DesignTokenTests: XCTestCase {
         XCTAssertEqual(FMLayout.composeSheetMinWidth, 560)
         XCTAssertEqual(FMLayout.composeSheetMinHeight, 640)
         XCTAssertEqual(FMLayout.composePhotoInviteMinHeight, 200)
+    }
+
+    func testAppMetricsMatchUISpec() {
+        XCTAssertEqual(FMAppMetrics.composeSheetMinWidth, 560)
+        XCTAssertEqual(FMAppMetrics.composeSheetMinHeight, 640)
+        XCTAssertEqual(FMAppMetrics.composePhotoInviteMinHeight, 200)
+        XCTAssertEqual(FMAppMetrics.locationPreviewHeight, 120)
+        XCTAssertEqual(FMAppMetrics.stagedPhotoThumbnailSize, 96)
+        XCTAssertEqual(FMAppMetrics.memberRowMinHeight, 56)
+        XCTAssertEqual(FMAppMetrics.loginButtonMinHeight, 48)
+    }
+
+    func testMaterialDesignPackageIsLinked() {
+        XCTAssertEqual(MDSpacing.s16, 16)
+        XCTAssertEqual(MDTheme.defaultTheme, .blue)
     }
 }
