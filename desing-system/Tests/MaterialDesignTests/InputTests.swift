@@ -36,7 +36,7 @@ func inputMatches(_ c: MDComponentColors, _ r: InputColorRow) -> Bool {
         ((.filled, false, true, false, true, true),
          MDTextFieldAppearance(container: .md(.onSurface, opacity: 0.04), indicator: .md(.onSurface, opacity: 0.38), indicatorWidth: 1,
              label: .md(.onSurface, opacity: 0.38), supporting: .md(.onSurface, opacity: 0.38), input: .md(.onSurface, opacity: 0.38),
-             labelIsFloating: true, placeholderVisible: false)),
+             placeholder: .md(.onSurface, opacity: 0.38), labelIsFloating: true, placeholderVisible: false)),
         // 6
         ((.outlined, false, false, true, false, true),
          MDTextFieldAppearance(container: nil, indicator: .md(.outline), indicatorWidth: 1,
@@ -56,7 +56,7 @@ func inputMatches(_ c: MDComponentColors, _ r: InputColorRow) -> Bool {
         ((.outlined, false, false, false, false, true),
          MDTextFieldAppearance(container: nil, indicator: .md(.onSurface, opacity: 0.12), indicatorWidth: 1,
              label: .md(.onSurface, opacity: 0.38), supporting: .md(.onSurface, opacity: 0.38), input: .md(.onSurface, opacity: 0.38),
-             labelIsFloating: false, placeholderVisible: false)),
+             placeholder: .md(.onSurface, opacity: 0.38), labelIsFloating: false, placeholderVisible: false)),
         // 10
         ((.filled, false, false, true, false, false),
          MDTextFieldAppearance(container: .md(.surfaceContainerHighest), indicator: .md(.onSurfaceVariant), indicatorWidth: 1,

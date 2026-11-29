@@ -21,6 +21,8 @@ public struct MDTextFieldAppearance: Equatable, Sendable {
     public let label: MDRoleStyle
     public let supporting: MDRoleStyle
     public let input: MDRoleStyle
+    /// Texto de exemplo (prompt): esmaece junto com o resto quando o campo está desabilitado.
+    public let placeholder: MDRoleStyle
     /// O rótulo sobe e diminui quando o campo está focado ou preenchido.
     public let labelIsFloating: Bool
     /// O texto de exemplo aparece: campo vazio, sem rótulo ou com rótulo e foco.
@@ -28,7 +30,8 @@ public struct MDTextFieldAppearance: Equatable, Sendable {
 
     public init(
         container: MDRoleStyle?, indicator: MDRoleStyle, indicatorWidth: CGFloat, label: MDRoleStyle,
-        supporting: MDRoleStyle, input: MDRoleStyle, labelIsFloating: Bool, placeholderVisible: Bool
+        supporting: MDRoleStyle, input: MDRoleStyle, placeholder: MDRoleStyle = MDRoleStyle(.onSurfaceVariant),
+        labelIsFloating: Bool, placeholderVisible: Bool
     ) {
         self.container = container
         self.indicator = indicator
@@ -36,6 +39,7 @@ public struct MDTextFieldAppearance: Equatable, Sendable {
         self.label = label
         self.supporting = supporting
         self.input = input
+        self.placeholder = placeholder
         self.labelIsFloating = labelIsFloating
         self.placeholderVisible = placeholderVisible
     }
@@ -52,7 +56,7 @@ public struct MDTextFieldAppearance: Equatable, Sendable {
                 container: variant == .filled ? MDRoleStyle(.onSurface, opacity: MDDisabledOpacity.filledFieldContainer) : nil,
                 indicator: variant == .filled ? faded : MDRoleStyle(.onSurface, opacity: MDDisabledOpacity.outline),
                 indicatorWidth: 1,
-                label: faded, supporting: faded, input: faded,
+                label: faded, supporting: faded, input: faded, placeholder: faded,
                 labelIsFloating: floating, placeholderVisible: placeholderVisible
             )
         }
@@ -183,6 +187,7 @@ public struct MDTextField<Trailing: View>: View {
             if let leadingSystemImage {
                 MDInputGlyph(systemName: leadingSystemImage, size: MDTextFieldMetrics.iconSize)
                     .foregroundStyle(iconStyle)
+                    .allowsHitTesting(false)   // o toque no ícone cai no focusSurface e foca o campo
             }
             inputArea(a)
             if hasTrailing {
@@ -233,7 +238,7 @@ public struct MDTextField<Trailing: View>: View {
         let core = TextField(
             label ?? placeholder,
             text: $text,
-            prompt: Text(verbatim: a.placeholderVisible ? placeholder : "").foregroundStyle(MDRoleStyle(.onSurfaceVariant)),
+            prompt: Text(verbatim: a.placeholderVisible ? placeholder : "").foregroundStyle(a.placeholder),
             axis: axis
         )
         .textFieldStyle(.plain)
