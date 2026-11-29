@@ -125,7 +125,7 @@ Nada da biblioteca entra neste repositório. Ela é baixada, auditada, compilada
    // Parâmetros: SchemeFidelity (variante fidelity), especificação de cor 2021 (a única da implementação Swift),
    //   contrastLevel 0.0 (padrão) e 1.0 ("Aumentar contraste"), claro e escuro.
    // Sementes: azul #0D47A1, rosa #E91E63.
-   // Comando: swift run -c release GerarCores > desing-system/Sources/MaterialDesign/Color/MDColorScheme+Generated.swift
+   // Comando: na pasta do gerador, swift run -c release GerarCores > <raiz do repositório>/desing-system/Sources/MaterialDesign/Color/MDColorScheme+Generated.swift
 
    extension MDColorScheme {
    """)

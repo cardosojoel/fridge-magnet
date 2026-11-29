@@ -12,6 +12,10 @@ enum NavTab: Hashable, Sendable { case mural, casa }
         #expect(MDNavigationLayout.variant(horizontalSizeClass: .compact, platform: .macOS) == .rail)
         #expect(MDNavigationLayout.variant(horizontalSizeClass: nil, platform: .macOS) == .rail)
     }
+    @Test func railBackgroundCoversTheSideSafeAreaToo() {
+        let edges = MDNavigationRailMetrics.backgroundSafeAreaEdges
+        #expect(edges.contains(.top) && edges.contains(.bottom) && edges.contains(.leading) && !edges.contains(.trailing))
+    }
     @Test func shortcutKeys() {
         #expect(MDNavigationLayout.shortcutKey(forIndex: 0) == "1" && MDNavigationLayout.shortcutKey(forIndex: 1) == "2")
         #expect(MDNavigationLayout.shortcutKey(forIndex: 8) == "9")

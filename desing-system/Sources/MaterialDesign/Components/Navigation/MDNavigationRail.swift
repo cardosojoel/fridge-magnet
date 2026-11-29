@@ -16,11 +16,13 @@ public enum MDNavigationRailMetrics {
     /// Espaço entre o indicador e o rótulo.
     public static let iconLabelSpace: CGFloat = 4
     public static let container: MDColorRole = .surface
+    /// Bordas da área segura que o fundo atravessa. A lateral entra para o fundo cobrir o entalhe do iPhone deitado.
+    public static let backgroundSafeAreaEdges: Edge.Set = [.top, .bottom, .leading]
     public static let label: MDTypeRole = .labelMedium
 }
 
 /// Trilho de navegação do Material, na lateral esquerda no Mac e em largura regular.
-/// O fundo se estende pelas áreas seguras de cima e de baixo.
+/// O fundo se estende pelas áreas seguras de cima, de baixo e da lateral.
 public struct MDNavigationRail<ID: Hashable & Sendable>: View {
     @Binding private var selection: ID
     private let destinations: [MDNavigationDestination<ID>]
@@ -50,7 +52,7 @@ public struct MDNavigationRail<ID: Hashable & Sendable>: View {
         .padding(.top, MDNavigationRailMetrics.topSpace)
         .frame(width: MDNavigationRailMetrics.width)
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(MDRoleStyle(MDNavigationRailMetrics.container), ignoresSafeAreaEdges: [.top, .bottom])
+        .background(MDRoleStyle(MDNavigationRailMetrics.container), ignoresSafeAreaEdges: MDNavigationRailMetrics.backgroundSafeAreaEdges)
         .accessibilityElement(children: .contain)
     }
 }
