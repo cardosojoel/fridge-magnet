@@ -98,7 +98,7 @@ Todas são **decisão do Claude**, salvo indicação.
 - Onde a geração traz dois conjuntos de medidas para o mesmo componente, vale o conjunto novo:
   barra de navegação de 64 com itens verticais (`nav-bar`), trilho recolhido de 96 (`nav-rail`),
   botão de altura 40 com forma redonda fixa (`button-small`), FAB de 56 e FAB estendido. O botão
-  segmentado só existe na geração de 2023 e vem de lá.
+  segmentado tem os mesmos valores nas duas gerações.
 
 ### Cor
 
@@ -138,7 +138,8 @@ Todas são **decisão do Claude**, salvo indicação.
 - Elevação nos seis níveis do Material (0, 1, 3, 6, 8 e 12), como sombra mais o papel de
   contêiner de superfície correspondente. A sombra vai só na forma de fundo, uma por nível (a
   mais visível do par do Material), para não pesar na rolagem. O cartão do recado é nível 0, sem
-  sombra; sombra só no FAB, no cartão elevated e na barra superior ao rolar.
+  sombra; sombra só nos componentes elevados (FAB, cartão elevated, botão elevated) e na barra
+  superior ao rolar.
 - Texto sobre foto (legenda de data, rótulo de falha) usa contêiner opaco de superfície inversa,
   que dá contraste alto sobre qualquer foto.
 
@@ -196,7 +197,9 @@ texto de exemplo atual.
   agir: nativos, tingidos com a cor primária.
 - Apresentação de folhas: a do sistema, com a superfície do Material e a alça do sistema. O raio
   de 28 entra onde o sistema aceitar; onde o iOS 26 impuser o próprio vidro ou raio, vale o do
-  sistema. As folhas ganham um cabeçalho com o título, sem papel de navegação.
+  sistema. As folhas que já têm título ganham um cabeçalho com ele, sem papel de navegação; as
+  que não têm (detalhe do recado, recusa do aviso de notificações) ficam sem, para não criar
+  texto novo.
 - Telas empilhadas (Arquivados) usam a barra de navegação do sistema, tingida com a superfície do
   Material, para preservar o botão e o gesto de voltar.
 - O botão da Apple no login não é nativo nem Material: é o botão próprio que já existe, no padrão
