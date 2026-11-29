@@ -50,7 +50,8 @@ public struct MDCatalogView: View {
                             alignment: .leading, spacing: MDSpacing.s16
                         ) {
                             ForEach(MDCatalogVariant.allCases, id: \.self) { variant in
-                                MDCatalogPanel(variant: variant, section: section, highContrast: highContrast)
+                                // Desligada, a alternância não força nada: o catálogo segue o "Aumentar contraste" do sistema.
+                                MDCatalogPanel(variant: variant, section: section, highContrast: highContrast ? true : nil)
                             }
                         }
                     }
@@ -70,7 +71,8 @@ public struct MDCatalogView: View {
 struct MDCatalogPanel: View {
     let variant: MDCatalogVariant
     let section: MDCatalogSection
-    let highContrast: Bool
+    /// `nil` segue o contraste do sistema; `true` e `false` forçam.
+    let highContrast: Bool?
 
     var body: some View {
         VStack(alignment: .leading, spacing: MDSpacing.s12) {
@@ -85,9 +87,7 @@ struct MDCatalogPanel: View {
         // envolve, e o fundo precisa se resolver com o tema, o esquema e o contraste do próprio painel.
         .mdBackground()
         .clipShape(MDRoundedShape(.medium))
-        .environment(\.mdTheme, variant.theme)
-        .environment(\.colorScheme, variant.colorScheme)
-        .environment(\.mdHighContrastOverride, highContrast)
+        .mdCatalogEnvironment(variant, highContrast: highContrast)
     }
 
     @ViewBuilder private var content: some View {
@@ -99,11 +99,21 @@ struct MDCatalogPanel: View {
         case .elevation: MDCatalogElevation()
         case .motion: MDCatalogMotion()
         case .actions: MDCatalogActions()
-        case .containers: MDCatalogContainers(variant: variant)
+        case .containers: MDCatalogContainers(variant: variant, highContrast: highContrast)
         case .input: MDCatalogInput()
         case .navigation: MDCatalogNavigation()
         case .feedback: MDCatalogFeedback()
         }
+    }
+}
+
+extension View {
+    /// Tema, esquema claro/escuro e contraste de uma variante do catálogo. A folha do catálogo usa o mesmo, porque
+    /// uma folha é apresentada fora da árvore do painel e não herda o ambiente dele.
+    func mdCatalogEnvironment(_ variant: MDCatalogVariant, highContrast: Bool?) -> some View {
+        environment(\.mdTheme, variant.theme)
+            .environment(\.colorScheme, variant.colorScheme)
+            .environment(\.mdHighContrastOverride, highContrast)
     }
 }
 
@@ -327,6 +337,7 @@ private struct MDCatalogActions: View {
 
 private struct MDCatalogContainers: View {
     let variant: MDCatalogVariant
+    let highContrast: Bool?
     @State private var showsSheet = false
 
     var body: some View {
@@ -384,8 +395,7 @@ private struct MDCatalogContainers: View {
                 Spacer()
             }
             .mdSheetStyle()
-            .environment(\.mdTheme, variant.theme)
-            .environment(\.colorScheme, variant.colorScheme)
+            .mdCatalogEnvironment(variant, highContrast: highContrast)
         }
     }
 }
