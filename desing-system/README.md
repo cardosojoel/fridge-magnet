@@ -38,3 +38,118 @@ Rode os três comandos a partir da raiz do repositório, antes de qualquer commi
 - **Alvo de toque.** Mínimo de 48 no iOS e iPadOS e de 36 no macOS; o desenho não muda, só a área tocável.
 - **Movimento reduzido.** Toda animação passa por `MDMotionSpec.resolved(_:reduceMotion:)` ou `mdAnimation(_:value:)` e vira troca instantânea (ou esmaecimento, onde o plano disser) quando "Reduzir movimento" está ligado.
 - **Desvio deliberado de contorno.** O contorno de controle interativo (botão outlined, botão de ícone outlined, chips interativos, campo outlined, segmentado) usa o papel `outline`, não `outline-variant`, para cumprir o mínimo de 3:1 do desenho (`outline-variant` dá 1,62:1 no baseline). `outline-variant` fica só para divisor, cartão outlined e chip estático. O contorno desabilitado de qualquer controle é `onSurface` a 0,12.
+
+## Cores geradas
+
+`Sources/MaterialDesign/Color/MDColorScheme+Generated.swift` é gerado: 8 esquemas (azul e rosa; claro e escuro; contraste padrão e "Aumentar contraste") com os 34 papéis de cor cada, como inteiros `0xRRGGBB`. `MDColorScheme.resolve(theme:dark:highContrast:)` escolhe um deles. Não edite os valores à mão: regenere.
+
+Parâmetros:
+
+- Biblioteca `material-foundation/material-color-utilities`, commit `0f07b68759989d4e065b806229daba6ad000695d`, implementação Swift (`swift/Sources/MaterialColorUtilities`), compilada em modo Swift 5.
+- Variante fidelity (`SchemeFidelity`), especificação de cor de 2021 (a única que a implementação Swift tem).
+- Nível de contraste 0,0 (padrão) e 1,0 ("Aumentar contraste"), claro e escuro.
+- Sementes: azul `#0D47A1` e rosa `#E91E63` (as de `MDTheme.seed`).
+
+O que a variante fidelity garante no contêiner primário (contraste padrão): o matiz e a saturação da semente e o tom (claridade L*) dela, salvo quando esse tom cai entre 50 e 59, faixa que a biblioteca evita para cor de fundo. A semente azul tem tom 32, e o contêiner primário é a própria semente (`0x0D47A1`) no claro e no escuro. A semente rosa tem tom 50,9: o contêiner vai a tom 49 no claro (`0xE2165F`) e a 60 no escuro (`0xFF4E7C`), com o mesmo matiz. No alto contraste, a biblioteca escurece ou clareia o contêiner para atingir o contraste pedido.
+
+### Como regenerar
+
+Nada da biblioteca entra neste repositório. Ela é baixada, auditada, compilada e executada numa pasta descartável fora dele, e a pasta é apagada no fim. Variáveis de shell não passam de uma chamada para outra: comece cada passo com `REPO="<raiz do repositório>"; GEN="<pasta descartável>"`.
+
+1. Baixar a biblioteca no commit fixado:
+
+   ```bash
+   REPO="$(git rev-parse --show-toplevel)"
+   GEN="$(mktemp -d)"
+   git init -q "$GEN/mcu"
+   git -C "$GEN/mcu" fetch -q --depth 1 https://github.com/material-foundation/material-color-utilities.git 0f07b68759989d4e065b806229daba6ad000695d
+   git -C "$GEN/mcu" checkout -q FETCH_HEAD
+   git -C "$GEN/mcu" rev-parse HEAD   # deve imprimir 0f07b68759989d4e065b806229daba6ad000695d
+   ```
+
+2. Auditar os fontes antes de compilar. A primeira linha deve imprimir só `import Foundation`; a segunda, só `fim`. Qualquer outra saída: pare e não compile.
+
+   ```bash
+   grep -rhoE '^[[:space:]]*import +[A-Za-z_]+' "$GEN/mcu/swift/Sources" | sed 's/^[[:space:]]*//' | sort -u
+   grep -rnwE 'Process|URLSession|FileManager|dlopen|NSTask|posix_spawn|popen' "$GEN/mcu/swift/Sources"; grep -rn 'system(' "$GEN/mcu/swift/Sources"; echo "fim"
+   ```
+
+3. Montar o gerador na pasta descartável (o `Package.swift` da biblioteca não é usado).
+
+   `$GEN/Package.swift`:
+
+   ```swift
+   // swift-tools-version:5.10
+   import PackageDescription
+   let package = Package(
+       name: "GerarCores",
+       platforms: [.macOS(.v13)],
+       targets: [
+           .target(name: "MaterialColorUtilities", path: "mcu/swift/Sources/MaterialColorUtilities"),
+           .executableTarget(name: "GerarCores", dependencies: ["MaterialColorUtilities"], path: "Sources/GerarCores"),
+       ],
+       swiftLanguageVersions: [.v5]
+   )
+   ```
+
+   `$GEN/Sources/GerarCores/main.swift`:
+
+   ```swift
+   import Foundation
+   import MaterialColorUtilities
+
+   let commit = "0f07b68759989d4e065b806229daba6ad000695d"
+   let seeds: [(name: String, argb: Int)] = [("blue", 0xFF0D47A1), ("pink", 0xFFE91E63)]
+   let modes: [(suffix: String, isDark: Bool, contrast: Double)] = [
+       ("Light", false, 0.0), ("Dark", true, 0.0), ("LightHighContrast", false, 1.0), ("DarkHighContrast", true, 1.0),
+   ]
+   let roles: [(String, KeyPath<DynamicScheme, Int>)] = [
+       ("primary", \.primary), ("onPrimary", \.onPrimary), ("primaryContainer", \.primaryContainer), ("onPrimaryContainer", \.onPrimaryContainer),
+       ("secondary", \.secondary), ("onSecondary", \.onSecondary), ("secondaryContainer", \.secondaryContainer), ("onSecondaryContainer", \.onSecondaryContainer),
+       ("tertiary", \.tertiary), ("onTertiary", \.onTertiary), ("tertiaryContainer", \.tertiaryContainer), ("onTertiaryContainer", \.onTertiaryContainer),
+       ("error", \.error), ("onError", \.onError), ("errorContainer", \.errorContainer), ("onErrorContainer", \.onErrorContainer),
+       ("surface", \.surface), ("surfaceDim", \.surfaceDim), ("surfaceBright", \.surfaceBright),
+       ("surfaceContainerLowest", \.surfaceContainerLowest), ("surfaceContainerLow", \.surfaceContainerLow),
+       ("surfaceContainer", \.surfaceContainer), ("surfaceContainerHigh", \.surfaceContainerHigh),
+       ("surfaceContainerHighest", \.surfaceContainerHighest), ("onSurface", \.onSurface), ("surfaceVariant", \.surfaceVariant),
+       ("onSurfaceVariant", \.onSurfaceVariant), ("outline", \.outline), ("outlineVariant", \.outlineVariant),
+       ("inverseSurface", \.inverseSurface), ("inverseOnSurface", \.inverseOnSurface), ("inversePrimary", \.inversePrimary),
+       ("scrim", \.scrim), ("shadow", \.shadow),
+   ]
+   func hex6(_ argb: Int) -> String { String(format: "0x%06X", argb & 0xFFFFFF) }
+
+   print("""
+   // MDColorScheme+Generated.swift - ARQUIVO GERADO. Não edite à mão; regenere (README, seção "Cores geradas").
+   // Origem: https://github.com/material-foundation/material-color-utilities (Apache-2.0), commit \(commit),
+   //   implementação swift/Sources/MaterialColorUtilities, compilada em modo Swift 5 numa pasta fora do repositório.
+   // Parâmetros: SchemeFidelity (variante fidelity), especificação de cor 2021 (a única da implementação Swift),
+   //   contrastLevel 0.0 (padrão) e 1.0 ("Aumentar contraste"), claro e escuro.
+   // Sementes: azul #0D47A1, rosa #E91E63.
+   // Comando: swift run -c release GerarCores > desing-system/Sources/MaterialDesign/Color/MDColorScheme+Generated.swift
+
+   extension MDColorScheme {
+   """)
+   for seed in seeds {
+       for mode in modes {
+           let scheme: DynamicScheme = SchemeFidelity(sourceColorHct: Hct.fromInt(seed.argb), isDark: mode.isDark, contrastLevel: mode.contrast)
+           print("    static let \(seed.name)\(mode.suffix) = MDColorScheme(")
+           print(roles.map { "        \($0.0): \(hex6(scheme[keyPath: $0.1]))" }.joined(separator: ",\n"))
+           print("    )")
+       }
+   }
+   print("}")
+   ```
+
+4. Gerar o arquivo. O comando roda na pasta descartável e grava a saída direto no arquivo do pacote: 8 blocos `static let … = MDColorScheme(` com 34 linhas `papel: 0xRRGGBB` cada.
+
+   ```bash
+   cd "$GEN" && swift run -c release GerarCores > "$REPO/desing-system/Sources/MaterialDesign/Color/MDColorScheme+Generated.swift"
+   ```
+
+5. Apagar a pasta descartável e rodar os testes do pacote (seção "Como testar"). A matriz de contraste confere 4,5:1 para texto e pares "on" (7:1 no alto contraste) e 3:1 para o contorno de controle; se algum par falhar, não afrouxe a meta nem edite constante à mão.
+
+   ```bash
+   rm -rf "$GEN"
+   ```
+
+Trocar de variante (por exemplo, de fidelity para tonal spot) ou de semente custa só mudar o `main.swift` e regenerar; o resto do pacote lê os papéis e não muda. Se o tom de uma semente nova cair entre 50 e 59, o teste do contêiner primário já espera o ajuste para 49 ou 60.
