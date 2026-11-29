@@ -19,6 +19,21 @@ import SwiftUI
     @Test(arguments: lineRows) func listItemLines(row: (overline: Bool, supporting: Bool, limit: Int, lines: MDListItemLines)) {
         #expect(MDListItemLines.resolve(hasOverline: row.overline, hasSupporting: row.supporting, supportingLineLimit: row.limit) == row.lines)
     }
+    @Test func listItemTitleWrapsOnlyAtAccessibilitySizes() {
+        #expect(MDListItemLines.headlineLineLimit(for: .large) == 1 && MDListItemLines.headlineLineLimit(for: .xxxLarge) == 1)
+        #expect(MDListItemLines.headlineLineLimit(for: .accessibility1) == nil && MDListItemLines.headlineLineLimit(for: .accessibility5) == nil)
+    }
+    #if canImport(AppKit)
+    @MainActor @Test func listItemGrowsPastItsMinimumWhenTheTitleWraps() {
+        let title = "Um título bem comprido que precisa quebrar em várias linhas"
+        func height(_ size: DynamicTypeSize) -> CGFloat {
+            NSHostingController(rootView: MDListItem(headline: title).environment(\.dynamicTypeSize, size).frame(width: 200))
+                .sizeThatFits(in: CGSize(width: 200, height: 2000)).height
+        }
+        #expect(height(.large) == MDListItemLines.one.minHeight)
+        #expect(height(.accessibility3) > MDListItemLines.one.minHeight)
+    }
+    #endif
     @Test func listItemMinHeights() {
         #expect(MDListItemLines.one.minHeight == 56 && MDListItemLines.two.minHeight == 72 && MDListItemLines.three.minHeight == 88)
     }

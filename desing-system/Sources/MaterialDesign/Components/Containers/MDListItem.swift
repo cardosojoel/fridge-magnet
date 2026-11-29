@@ -21,6 +21,14 @@ public enum MDListItemLines: Int, Sendable {
     }
 }
 
+extension MDListItemLines {
+    /// Limite de linhas do título e do overline: uma só no tamanho de letra normal, sem limite nos tamanhos de
+    /// acessibilidade, para o texto quebrar em vez de ser cortado. A altura de 56/72/88 continua sendo só mínima.
+    public static func headlineLineLimit(for size: DynamicTypeSize) -> Int? {
+        size.isAccessibilitySize ? nil : 1
+    }
+}
+
 /// Medidas e papéis tipográficos do item de lista.
 public enum MDListItemMetrics {
     public static let leadingSpace: CGFloat = 16
@@ -76,6 +84,7 @@ public struct MDListItem<Leading: View, Trailing: View>: View {
     private let isSelected: Bool
     private let leading: Leading
     private let trailing: Trailing
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     public init(
         headline: String,
@@ -108,12 +117,13 @@ public struct MDListItem<Leading: View, Trailing: View>: View {
                     Text(overline)
                         .mdTypography(MDListItemMetrics.overline)
                         .foregroundStyle(MDRoleStyle(colors.overline))
-                        .lineLimit(1)
+                        .lineLimit(MDListItemLines.headlineLineLimit(for: dynamicTypeSize))
                 }
                 Text(headline)
                     .mdTypography(MDListItemMetrics.headline)
                     .foregroundStyle(MDRoleStyle(colors.headline))
-                    .lineLimit(1)
+                    .lineLimit(MDListItemLines.headlineLineLimit(for: dynamicTypeSize))
+                    .fixedSize(horizontal: false, vertical: true)
                 if let supporting {
                     Text(supporting)
                         .mdTypography(MDListItemMetrics.supporting)
