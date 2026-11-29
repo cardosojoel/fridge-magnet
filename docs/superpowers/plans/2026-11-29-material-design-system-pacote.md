@@ -870,8 +870,8 @@ EOF
   - `public struct MDInteractionState: Equatable, Sendable { public var isEnabled, isHovered, isFocused, isPressed, isDragged: Bool; public init(isEnabled: Bool = true, isHovered: Bool = false, isFocused: Bool = false, isPressed: Bool = false, isDragged: Bool = false) }`.
   - `public enum MDStateLayer { public static let hoverOpacity = 0.08, focusOpacity = 0.10, pressedOpacity = 0.10, draggedOpacity = 0.16; public static func opacity(for state: MDInteractionState) -> Double }` — precedência: desabilitado → 0; arrastando 0,16; pressionado 0,10; foco 0,10; hover 0,08; repouso 0.
   - `public enum MDDisabledOpacity { public static let content = 0.38, buttonContainer = 0.10, chipContainer = 0.12, outline = 0.12, filledFieldContainer = 0.04, cardContainer = 0.38 }` (`buttonContainer` vale para botões e botões de ícone; `chipContainer` para os quatro chips).
-  - `public struct MDComponentColors: Equatable, Sendable { public var container: MDRoleStyle?; public var content: MDRoleStyle; public var outline: MDRoleStyle?; public var stateLayer: MDColorRole; public var elevation: MDElevation; public var hoveredElevation: MDElevation?; public init(container: MDRoleStyle?, content: MDRoleStyle, outline: MDRoleStyle?, stateLayer: MDColorRole, elevation: MDElevation, hoveredElevation: MDElevation? = nil); public func disabled(containerOpacity: Double = MDDisabledOpacity.buttonContainer) -> MDComponentColors; public func elevation(isHovered: Bool) -> MDElevation }` — `disabled`: contêiner presente vira `onSurface` a `containerOpacity`; conteúdo `onSurface` a 0,38; contorno presente vira `onSurface` a 0,12; nível 0; `hoveredElevation` nil.
-  - `public struct MDInteractiveSurface<Label: View>: View { public init(colors: MDComponentColors, shape: MDRoundedShape, outlineWidth: CGFloat = 1, disabledContainerOpacity: Double = MDDisabledOpacity.buttonContainer, isPressed: Bool, @ViewBuilder label: () -> Label) }` — lê `\.isEnabled` e `\.isFocused`, hover por `.onHover`; aplica `colors.disabled(containerOpacity: disabledContainerOpacity)` quando desabilitado; ordem: rótulo (já com espaço interno e altura mínima, dado pelo chamador) → `foregroundStyle(content)` → fundo `shape.fill(container)` com `mdShadow(elevation(isHovered:))` só na forma de fundo → camada `shape.fill(MDRoleStyle(stateLayer, opacity: MDStateLayer.opacity(for:)))` → `shape.strokeBorder(outline, lineWidth:)` → `mdAnimation(.stateLayer, value: state)` → `mdTouchTarget()` por fora. Mantém o anel de foco do sistema (não chama `focusEffectDisabled`), sem ripple.
+  - `public struct MDComponentColors: Equatable, Sendable { public var container: MDRoleStyle?; public var content: MDRoleStyle; public var outline: MDRoleStyle?; public var stateLayer: MDColorRole; public var elevation: MDElevation; public var hoveredElevation: MDElevation?; public init(container: MDRoleStyle?, content: MDRoleStyle, outline: MDRoleStyle?, stateLayer: MDColorRole, elevation: MDElevation, hoveredElevation: MDElevation? = nil); public func disabled(containerOpacity: Double = MDDisabledOpacity.buttonContainer, containerRole: MDColorRole = .onSurface, elevation: MDElevation = .level0) -> MDComponentColors; public func elevation(isHovered: Bool) -> MDElevation }` — `disabled`: contêiner presente vira `containerRole` (padrão `onSurface`) a `containerOpacity`; conteúdo `onSurface` a 0,38; contorno presente vira `onSurface` a 0,12; nível `elevation` (padrão 0); `hoveredElevation` nil. Cartão desabilitado foge do padrão: elevated usa `containerRole: .surface, elevation: .level1`; filled usa `.surfaceVariant` e nível 0 (`_md-comp-{elevated,filled}-card.scss` L25, L41, L43).
+  - `public struct MDInteractiveSurface<Label: View>: View { public init(colors: MDComponentColors, shape: MDRoundedShape, outlineWidth: CGFloat = 1, disabledContainerOpacity: Double = MDDisabledOpacity.buttonContainer, disabledContainerRole: MDColorRole = .onSurface, disabledElevation: MDElevation = .level0, isPressed: Bool, @ViewBuilder label: () -> Label) }` — lê `\.isEnabled` e `\.isFocused`, hover por `.onHover`; aplica `colors.disabled(containerOpacity: disabledContainerOpacity, containerRole: disabledContainerRole, elevation: disabledElevation)` quando desabilitado; ordem: rótulo (já com espaço interno e altura mínima, dado pelo chamador) → `foregroundStyle(content)` → fundo `shape.fill(container)` com `mdShadow(elevation(isHovered:))` só na forma de fundo → camada `shape.fill(MDRoleStyle(stateLayer, opacity: MDStateLayer.opacity(for:)))` → `shape.strokeBorder(outline, lineWidth:)` → `mdAnimation(.stateLayer, value: state)` → `mdTouchTarget()` por fora. Mantém o anel de foco do sistema (não chama `focusEffectDisabled`), sem ripple.
 
 - [ ] **Step 1: Escrever o teste que falha**
 
@@ -912,10 +912,29 @@ import SwiftUI
         let d = MDComponentColors(container: nil, content: .md(.primary), outline: nil, stateLayer: .primary, elevation: .level0).disabled()
         #expect(d.container == nil && d.outline == nil)
     }
-    @Test func disabledAcceptsComponentContainerOpacity() {
-        let d = MDComponentColors(container: .md(.surfaceContainerHighest), content: .md(.onSurface), outline: nil, stateLayer: .onSurface, elevation: .level0)
-            .disabled(containerOpacity: MDDisabledOpacity.cardContainer)
-        #expect(d.container == MDRoleStyle(.onSurface, opacity: 0.38))
+    @Test func disabledAcceptsComponentContainerOpacity() {   // chips: onSurface a 0,12
+        let d = MDComponentColors(container: .md(.secondaryContainer), content: .md(.onSecondaryContainer), outline: nil, stateLayer: .onSecondaryContainer, elevation: .level0)
+            .disabled(containerOpacity: MDDisabledOpacity.chipContainer)
+        #expect(d.container == MDRoleStyle(.onSurface, opacity: 0.12))
+    }
+    @Test func disabledElevatedCardKeepsSurfaceAndLevel1() {   // _md-comp-elevated-card.scss L25, L41, L43
+        let d = MDComponentColors(container: .md(.surfaceContainerLow), content: .md(.onSurface), outline: nil, stateLayer: .onSurface,
+                                  elevation: .level1, hoveredElevation: .level2)
+            .disabled(containerOpacity: MDDisabledOpacity.cardContainer, containerRole: .surface, elevation: .level1)
+        #expect(d.container == MDRoleStyle(.surface, opacity: 0.38))
+        #expect(d.elevation == .level1 && d.hoveredElevation == nil)
+        #expect(d.content == MDRoleStyle(.onSurface, opacity: 0.38))
+    }
+    @Test func disabledFilledCardUsesSurfaceVariantAtLevel0() {   // _md-comp-filled-card.scss L25, L41, L43
+        let d = MDComponentColors(container: .md(.surfaceContainerHighest), content: .md(.onSurface), outline: nil, stateLayer: .onSurface,
+                                  elevation: .level0, hoveredElevation: .level1)
+            .disabled(containerOpacity: MDDisabledOpacity.cardContainer, containerRole: .surfaceVariant)
+        #expect(d.container == MDRoleStyle(.surfaceVariant, opacity: 0.38))
+        #expect(d.elevation == .level0)
+    }
+    @Test func disabledDefaultsStayOnSurfaceAtLevel0() {
+        let d = MDComponentColors(container: .md(.primary), content: .md(.onPrimary), outline: nil, stateLayer: .onPrimary, elevation: .level3).disabled()
+        #expect(d.container?.role == .onSurface && d.elevation == .level0)
     }
     @Test func hoverRaisesElevationOnlyWhenDefined() {
         let fab = MDComponentColors(container: .md(.primaryContainer), content: .md(.onPrimaryContainer), outline: nil, stateLayer: .onPrimaryContainer, elevation: .level3, hoveredElevation: .level4)

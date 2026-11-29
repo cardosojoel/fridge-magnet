@@ -9,6 +9,8 @@ public struct MDInteractiveSurface<Label: View>: View {
     private let shape: MDRoundedShape
     private let outlineWidth: CGFloat
     private let disabledContainerOpacity: Double
+    private let disabledContainerRole: MDColorRole
+    private let disabledElevation: MDElevation
     private let isPressed: Bool
     private let label: Label
 
@@ -21,6 +23,8 @@ public struct MDInteractiveSurface<Label: View>: View {
         shape: MDRoundedShape,
         outlineWidth: CGFloat = 1,
         disabledContainerOpacity: Double = MDDisabledOpacity.buttonContainer,
+        disabledContainerRole: MDColorRole = .onSurface,
+        disabledElevation: MDElevation = .level0,
         isPressed: Bool,
         @ViewBuilder label: () -> Label
     ) {
@@ -28,13 +32,17 @@ public struct MDInteractiveSurface<Label: View>: View {
         self.shape = shape
         self.outlineWidth = outlineWidth
         self.disabledContainerOpacity = disabledContainerOpacity
+        self.disabledContainerRole = disabledContainerRole
+        self.disabledElevation = disabledElevation
         self.isPressed = isPressed
         self.label = label()
     }
 
     public var body: some View {
         let state = MDInteractionState(isEnabled: isEnabled, isHovered: isHovered, isFocused: isFocused, isPressed: isPressed)
-        let effective = isEnabled ? colors : colors.disabled(containerOpacity: disabledContainerOpacity)
+        let effective = isEnabled ? colors : colors.disabled(
+            containerOpacity: disabledContainerOpacity, containerRole: disabledContainerRole, elevation: disabledElevation
+        )
         let layerOpacity = MDStateLayer.opacity(for: state)
 
         label

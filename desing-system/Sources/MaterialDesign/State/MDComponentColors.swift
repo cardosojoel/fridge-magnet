@@ -29,15 +29,21 @@ public struct MDComponentColors: Equatable, Sendable {
         self.hoveredElevation = hoveredElevation
     }
 
-    /// Versão desabilitada: contêiner (se houver) em `onSurface` na opacidade do componente, conteúdo em
-    /// `onSurface` a 0,38, contorno (se houver) em `onSurface` a 0,12, nível 0 e sem elevação no hover.
-    public func disabled(containerOpacity: Double = MDDisabledOpacity.buttonContainer) -> MDComponentColors {
+    /// Versão desabilitada: contêiner (se houver) no papel `containerRole` (padrão `onSurface`) na opacidade do
+    /// componente, conteúdo em `onSurface` a 0,38, contorno (se houver) em `onSurface` a 0,12, elevação
+    /// `elevation` (padrão nível 0) e sem elevação no hover. Só o cartão foge do padrão: o elevated mantém
+    /// `surface` e nível 1, o filled usa `surfaceVariant` (`_md-comp-{elevated,filled}-card.scss` L25, L41, L43).
+    public func disabled(
+        containerOpacity: Double = MDDisabledOpacity.buttonContainer,
+        containerRole: MDColorRole = .onSurface,
+        elevation: MDElevation = .level0
+    ) -> MDComponentColors {
         MDComponentColors(
-            container: container == nil ? nil : MDRoleStyle(.onSurface, opacity: containerOpacity),
+            container: container == nil ? nil : MDRoleStyle(containerRole, opacity: containerOpacity),
             content: MDRoleStyle(.onSurface, opacity: MDDisabledOpacity.content),
             outline: outline == nil ? nil : MDRoleStyle(.onSurface, opacity: MDDisabledOpacity.outline),
             stateLayer: stateLayer,
-            elevation: .level0,
+            elevation: elevation,
             hoveredElevation: nil
         )
     }

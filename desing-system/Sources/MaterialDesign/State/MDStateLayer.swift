@@ -54,6 +54,7 @@ public enum MDDisabledOpacity {
     public static let outline = 0.12
     /// Contêiner do campo de texto filled.
     public static let filledFieldContainer = 0.04
-    /// Contêiner do cartão elevated.
+    /// Contêiner dos cartões elevated e filled. Vale sobre `surface` (elevated) ou `surfaceVariant` (filled),
+    /// não sobre `onSurface`: passe o papel em `MDComponentColors.disabled(containerOpacity:containerRole:elevation:)`.
     public static let cardContainer = 0.38
 }
