@@ -8,6 +8,11 @@ public enum MDIconButtonVariant: String, CaseIterable, Sendable {
     /// Cores do botão de ícone. `isSelected == nil` é botão comum (usa as cores do estado "desligado",
     /// menos no filled, que é preenchido); `true`/`false` é botão de alternância.
     /// No outlined, ligado troca o contorno por um contêiner `inverseSurface`: a seleção aparece na forma, não só na cor.
+    ///
+    /// Atenção, alternância no standard, filled e tonal: a diferença entre ligado e desligado é só de cor
+    /// (no standard nem há contêiner). Para haver um sinal além da cor, quem usa troca o símbolo pela versão
+    /// `.fill` quando ligado (`heart` para `heart.fill`). Emoji ignora a cor do conteúdo, então uma reação com
+    /// emoji deve usar `.outlined` (o contêiner aparece ao ligar) ou outro sinal de forma.
     public func colors(isSelected: Bool?) -> MDComponentColors {
         switch self {
         case .standard:
@@ -75,6 +80,10 @@ public struct MDIconButtonStyle: ButtonStyle {
 
 /// Botão de ícone pronto: `Button` com o estilo do Material e texto de acessibilidade. O traço de selecionado vem do estilo.
 /// O ícone pode ser qualquer view, inclusive um emoji.
+///
+/// Numa alternância (`isSelected` diferente de `nil`), quem usa deve dar um sinal além da cor: troque o símbolo
+/// pela versão `.fill` quando ligado (`heart` para `heart.fill`). Um emoji não muda de cor, então reação com
+/// emoji usa a variante `.outlined`, em que o contêiner aparece ao ligar. Ver `MDIconButtonVariant.colors(isSelected:)`.
 public struct MDIconButton<Icon: View>: View {
     private let accessibilityLabel: String
     private let variant: MDIconButtonVariant
