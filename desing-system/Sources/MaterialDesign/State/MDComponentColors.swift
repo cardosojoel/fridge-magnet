@@ -1,0 +1,49 @@
+// Origem: composição deste pacote sobre os tokens de estado (MDStateLayer, MDDisabledOpacity) e de elevação (MDElevation); não vem de token do material-web.
+import Foundation
+
+/// Cores, contorno e elevação de um controle em repouso, como papéis do Material.
+/// `disabled(containerOpacity:)` devolve a versão desabilitada, igual para todo componente.
+public struct MDComponentColors: Equatable, Sendable {
+    public var container: MDRoleStyle?
+    public var content: MDRoleStyle
+    public var outline: MDRoleStyle?
+    /// Papel da camada de estado (hover, foco, pressionado).
+    public var stateLayer: MDColorRole
+    public var elevation: MDElevation
+    /// Elevação com o ponteiro em cima; `nil` quando passar o ponteiro não eleva.
+    public var hoveredElevation: MDElevation?
+
+    public init(
+        container: MDRoleStyle?,
+        content: MDRoleStyle,
+        outline: MDRoleStyle?,
+        stateLayer: MDColorRole,
+        elevation: MDElevation,
+        hoveredElevation: MDElevation? = nil
+    ) {
+        self.container = container
+        self.content = content
+        self.outline = outline
+        self.stateLayer = stateLayer
+        self.elevation = elevation
+        self.hoveredElevation = hoveredElevation
+    }
+
+    /// Versão desabilitada: contêiner (se houver) em `onSurface` na opacidade do componente, conteúdo em
+    /// `onSurface` a 0,38, contorno (se houver) em `onSurface` a 0,12, nível 0 e sem elevação no hover.
+    public func disabled(containerOpacity: Double = MDDisabledOpacity.buttonContainer) -> MDComponentColors {
+        MDComponentColors(
+            container: container == nil ? nil : MDRoleStyle(.onSurface, opacity: containerOpacity),
+            content: MDRoleStyle(.onSurface, opacity: MDDisabledOpacity.content),
+            outline: outline == nil ? nil : MDRoleStyle(.onSurface, opacity: MDDisabledOpacity.outline),
+            stateLayer: stateLayer,
+            elevation: .level0,
+            hoveredElevation: nil
+        )
+    }
+
+    /// Elevação que vale agora: a do hover quando definida e o ponteiro está em cima; senão a de repouso.
+    public func elevation(isHovered: Bool) -> MDElevation {
+        isHovered ? (hoveredElevation ?? elevation) : elevation
+    }
+}
