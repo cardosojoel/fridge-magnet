@@ -23,8 +23,8 @@ enum NavTab: Hashable, Sendable { case mural, casa }
         #expect(MDNavigationLayout.visibleID(selection: NavTab.casa, ids: []) == nil)
     }
     @Test func hiddenDestinationsStayAliveButSilent() {
-        #expect(MDNavigationLayout.visibility(isVisible: true) == MDDestinationVisibility(opacity: 1, allowsHitTesting: true, accessibilityHidden: false))
-        #expect(MDNavigationLayout.visibility(isVisible: false) == MDDestinationVisibility(opacity: 0, allowsHitTesting: false, accessibilityHidden: true))
+        #expect(MDNavigationLayout.visibility(isVisible: true) == MDDestinationVisibility(opacity: 1, allowsHitTesting: true, accessibilityHidden: false, controlsDisabled: false))
+        #expect(MDNavigationLayout.visibility(isVisible: false) == MDDestinationVisibility(opacity: 0, allowsHitTesting: false, accessibilityHidden: true, controlsDisabled: true))
     }
     @Test func itemColors() {
         #expect(MDNavigationItemColors.resolve(isSelected: true) == MDNavigationItemColors(icon: .onSecondaryContainer, label: .secondary, indicator: .secondaryContainer))

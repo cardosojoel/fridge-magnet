@@ -24,16 +24,21 @@ public enum MDNavigationVariant: Sendable {
     case bar, rail
 }
 
-/// Como um destino aparece no contêiner: os ocultos continuam vivos, mas sem toque e sem leitura de tela.
+/// Como um destino aparece no contêiner: os ocultos continuam vivos, mas sem toque, sem leitura de tela,
+/// sem atalho de teclado e fora da ordem de foco por teclado.
 public struct MDDestinationVisibility: Equatable, Sendable {
     public let opacity: Double
     public let allowsHitTesting: Bool
     public let accessibilityHidden: Bool
+    /// Desliga os controles do destino (`.disabled`): sem isso, `opacity` e `allowsHitTesting` não impedem
+    /// que um atalho de teclado (⌘N, por exemplo) dispare o botão escondido nem que o Tab pare nele.
+    public let controlsDisabled: Bool
 
-    public init(opacity: Double, allowsHitTesting: Bool, accessibilityHidden: Bool) {
+    public init(opacity: Double, allowsHitTesting: Bool, accessibilityHidden: Bool, controlsDisabled: Bool = false) {
         self.opacity = opacity
         self.allowsHitTesting = allowsHitTesting
         self.accessibilityHidden = accessibilityHidden
+        self.controlsDisabled = controlsDisabled
     }
 }
 
@@ -56,11 +61,12 @@ public enum MDNavigationLayout {
         ids.contains(selection) ? selection : ids.first
     }
 
-    /// Visível: opaco, tocável e lido. Oculto: transparente, sem toque e fora da leitura de tela.
+    /// Visível: opaco, tocável e lido. Oculto: transparente, sem toque, fora da leitura de tela
+    /// e com os controles desligados (sem atalho de teclado nem foco por teclado).
     public static func visibility(isVisible: Bool) -> MDDestinationVisibility {
         isVisible
-            ? MDDestinationVisibility(opacity: 1, allowsHitTesting: true, accessibilityHidden: false)
-            : MDDestinationVisibility(opacity: 0, allowsHitTesting: false, accessibilityHidden: true)
+            ? MDDestinationVisibility(opacity: 1, allowsHitTesting: true, accessibilityHidden: false, controlsDisabled: false)
+            : MDDestinationVisibility(opacity: 0, allowsHitTesting: false, accessibilityHidden: true, controlsDisabled: true)
     }
 }
 

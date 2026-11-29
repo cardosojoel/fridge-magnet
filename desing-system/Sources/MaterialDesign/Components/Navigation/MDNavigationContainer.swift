@@ -3,7 +3,7 @@
 import SwiftUI
 
 /// Contêiner de navegação adaptável: barra embaixo em largura compacta, trilho à esquerda em largura regular
-/// e sempre no Mac. Todos os destinos ficam vivos; só o selecionado aparece e recebe toque e leitura de tela,
+/// e sempre no Mac. Todos os destinos ficam vivos; só o selecionado aparece e recebe toque, leitura de tela, atalho e foco de teclado,
 /// de modo que trocar de destino não recarrega a tela nem perde a rolagem.
 public struct MDNavigationContainer<ID: Hashable & Sendable, Content: View>: View {
     @Binding private var selection: ID
@@ -59,6 +59,7 @@ public struct MDNavigationContainer<ID: Hashable & Sendable, Content: View>: Vie
                     .opacity(visibility.opacity)
                     .allowsHitTesting(visibility.allowsHitTesting)
                     .accessibilityHidden(visibility.accessibilityHidden)
+                    .disabled(visibility.controlsDisabled)
                     .zIndex(isVisible ? 1 : 0)
             }
         }
