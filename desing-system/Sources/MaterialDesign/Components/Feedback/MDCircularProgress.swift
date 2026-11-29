@@ -101,6 +101,7 @@ private struct MDProgressArc: View {
 
 private struct MDProgressRing: View {
     let segments: MDProgressSegments
+    var indicatorRole: MDColorRole = MDCircularProgressMetrics.indicator
 
     var body: some View {
         ZStack {
@@ -108,7 +109,7 @@ private struct MDProgressRing: View {
                 MDProgressArc(range: track, role: MDCircularProgressMetrics.track)
             }
             if let indicator = segments.indicator {
-                MDProgressArc(range: indicator, role: MDCircularProgressMetrics.indicator)
+                MDProgressArc(range: indicator, role: indicatorRole)
             }
         }
         .padding(MDCircularProgressMetrics.thickness / 2)
@@ -119,11 +120,12 @@ private struct MDProgressRing: View {
 
 private struct MDCircularProgressBody: View {
     let fraction: Double?
+    let indicatorRole: MDColorRole
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         if let fraction {
-            MDProgressRing(segments: MDCircularProgressGeometry.segments(fraction: fraction))
+            MDProgressRing(segments: MDCircularProgressGeometry.segments(fraction: fraction), indicatorRole: indicatorRole)
         } else {
             indeterminate
         }
@@ -135,11 +137,11 @@ private struct MDCircularProgressBody: View {
         return TimelineView(.animation) { context in
             let time = context.date.timeIntervalSinceReferenceDate
             if reduceMotion {
-                MDProgressRing(segments: sweep)
+                MDProgressRing(segments: sweep, indicatorRole: indicatorRole)
                     .opacity(MDCircularProgressMotion.fade(
                         at: time, period: period, minimum: MDCircularProgressMetrics.reducedMotionMinimumOpacity))
             } else {
-                MDProgressRing(segments: sweep)
+                MDProgressRing(segments: sweep, indicatorRole: indicatorRole)
                     .rotationEffect(.degrees(360 * MDCircularProgressMotion.rotation(at: time, period: period)))
             }
         }
@@ -147,16 +149,27 @@ private struct MDCircularProgressBody: View {
 }
 
 /// Estilo circular do Material para `ProgressView`. Com valor, desenha o progresso com trilha; sem valor, gira só o arco do indicador, sem trilha.
-/// A acessibilidade (valor e rótulo) vem do `ProgressView`.
+/// A acessibilidade (valor e rótulo) vem do `ProgressView`. O indicador usa `primary`; sobre um fundo que não é do esquema
+/// (o botão preto e branco da Apple, por exemplo) passe o papel que contrasta com ele, como `.inverseOnSurface`.
 public struct MDCircularProgressStyle: ProgressViewStyle {
-    public init() {}
+    /// Papel de cor do arco do indicador.
+    public let indicator: MDColorRole
+
+    public init(indicator: MDColorRole = MDCircularProgressMetrics.indicator) {
+        self.indicator = indicator
+    }
 
     public func makeBody(configuration: Configuration) -> some View {
-        MDCircularProgressBody(fraction: configuration.fractionCompleted)
+        MDCircularProgressBody(fraction: configuration.fractionCompleted, indicatorRole: indicator)
     }
 }
 
 extension ProgressViewStyle where Self == MDCircularProgressStyle {
     /// `ProgressView().progressViewStyle(.mdCircular)`.
     public static var mdCircular: MDCircularProgressStyle { MDCircularProgressStyle() }
+
+    /// Com o indicador num papel de cor próprio: `ProgressView().progressViewStyle(.mdCircular(indicator: .inverseOnSurface))`.
+    public static func mdCircular(indicator: MDColorRole) -> MDCircularProgressStyle {
+        MDCircularProgressStyle(indicator: indicator)
+    }
 }

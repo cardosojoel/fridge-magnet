@@ -54,6 +54,21 @@ func close(_ a: ClosedRange<Double>?, _ b: ClosedRange<Double>?) -> Bool {
             #expect(o >= 0.38 - 1e-9 && o <= 1 + 1e-9)
         }
     }
+    @Test func circularIndicatorRoleDefaultsToPrimaryAndCanBeChosen() {
+        #expect(MDCircularProgressStyle().indicator == .primary)
+        let style: MDCircularProgressStyle = .mdCircular
+        #expect(style.indicator == MDCircularProgressMetrics.indicator)
+        #expect(MDCircularProgressStyle.mdCircular(indicator: .inverseOnSurface).indicator == .inverseOnSurface)
+    }
+    @Test func inverseRolesContrastWithTheAppleButtonBackgrounds() {
+        // O botão da Apple é preto no claro e branco no escuro; inverseOnSurface é o papel claro no claro e escuro no escuro.
+        for theme in MDTheme.allCases {
+            let light = MDColorScheme.resolve(theme: theme, dark: false, highContrast: false)
+            let dark = MDColorScheme.resolve(theme: theme, dark: true, highContrast: false)
+            #expect(MDContrast.ratio(light[.inverseOnSurface], 0x000000) > MDContrast.textMinimum)
+            #expect(MDContrast.ratio(dark[.inverseOnSurface], 0xFFFFFF) > MDContrast.textMinimum)
+        }
+    }
     @Test func skeletonTokens() {
         #expect(MDSkeleton.fill == .surfaceContainerHighest)
         #expect(MDSkeleton.pulseOpacities.from == 1.0 && MDSkeleton.pulseOpacities.to == 0.5)
