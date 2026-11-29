@@ -43,6 +43,7 @@ public enum MDIconButtonMetrics {
 }
 
 /// Estilo do botão de ícone: ícone de 24 (imagem redimensionável cabe nele) centrado num contêiner de 40; a área de toque de 48 vem da superfície.
+/// Com `isSelected == true` acrescenta o traço `.isSelected`, também para quem usa o estilo direto num `Button`.
 public struct MDIconButtonStyle: ButtonStyle {
     private let variant: MDIconButtonVariant
     private let isSelected: Bool?
@@ -50,6 +51,11 @@ public struct MDIconButtonStyle: ButtonStyle {
     public init(_ variant: MDIconButtonVariant = .standard, isSelected: Bool? = nil) {
         self.variant = variant
         self.isSelected = isSelected
+    }
+
+    /// Traço de acessibilidade da alternância: só `true` anuncia "selecionado"; `false` e `nil` não acrescentam nada.
+    static func selectionTraits(isSelected: Bool?) -> AccessibilityTraits {
+        isSelected == true ? .isSelected : []
     }
 
     public func makeBody(configuration: Configuration) -> some View {
@@ -63,10 +69,11 @@ public struct MDIconButtonStyle: ButtonStyle {
                 .frame(width: MDIconButtonMetrics.iconSize, height: MDIconButtonMetrics.iconSize)
                 .frame(width: MDIconButtonMetrics.containerSize, height: MDIconButtonMetrics.containerSize)
         }
+        .accessibilityAddTraits(Self.selectionTraits(isSelected: isSelected))
     }
 }
 
-/// Botão de ícone pronto: `Button` com o estilo do Material, texto de acessibilidade e traço de selecionado.
+/// Botão de ícone pronto: `Button` com o estilo do Material e texto de acessibilidade. O traço de selecionado vem do estilo.
 /// O ícone pode ser qualquer view, inclusive um emoji.
 public struct MDIconButton<Icon: View>: View {
     private let accessibilityLabel: String
@@ -93,7 +100,6 @@ public struct MDIconButton<Icon: View>: View {
         Button(action: action) { icon }
             .buttonStyle(MDIconButtonStyle(variant, isSelected: isSelected))
             .accessibilityLabel(accessibilityLabel)
-            .accessibilityAddTraits(isSelected == true ? .isSelected : [])
     }
 }
 

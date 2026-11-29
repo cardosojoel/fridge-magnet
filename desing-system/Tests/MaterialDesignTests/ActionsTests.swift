@@ -52,6 +52,11 @@ func matches(_ c: MDComponentColors, _ r: ColorRow) -> Bool {
         #expect(off.outline != nil && off.container == nil)
         #expect(on.outline == nil && on.container != nil)
     }
+    @Test func iconButtonStyleAnnouncesSelectionOnlyWhenOn() {   // vale para o estilo público, não só para MDIconButton
+        #expect(MDIconButtonStyle.selectionTraits(isSelected: true) == .isSelected)
+        #expect(MDIconButtonStyle.selectionTraits(isSelected: false) == [])
+        #expect(MDIconButtonStyle.selectionTraits(isSelected: nil) == [])
+    }
     @Test func fabMetricsAndColors() {
         #expect(MDFABMetrics.size == 56 && MDFABMetrics.iconSize == 24 && MDFABMetrics.corner == .large)
         #expect(MDFABMetrics.extendedHeight == 56 && MDFABMetrics.extendedLeadingSpace == 16 && MDFABMetrics.extendedTrailingSpace == 20)
