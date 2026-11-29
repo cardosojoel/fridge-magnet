@@ -166,6 +166,32 @@ import AppKit
             #expect(host.fittingSize.height == MDChipMetrics.height)
         }
     }
+    /// O campo não pode crescer até a altura que recebe: fora de uma lista rolável (barra de comentário, formulário), a
+    /// altura flexível do `TextField` subia até o contêiner e o campo tomava a folha inteira.
+    @MainActor @Test func textFieldKeepsItsDesignHeightUnderALargeProposal() {
+        func height(of view: some View) -> CGFloat {
+            NSHostingController(rootView: view).sizeThatFits(in: CGSize(width: 320, height: 800)).height
+        }
+        for variant in MDTextFieldVariant.allCases {
+            let field = MDTextField(text: .constant(""), placeholder: "Escreva", variant: variant)
+            let labeled = MDTextField(text: .constant(""), placeholder: "Escreva", label: "Recado", variant: variant)
+            #expect(height(of: field) == MDTextFieldMetrics.minHeight)
+            #expect(height(of: labeled) == MDTextFieldMetrics.minHeight)
+            // Um irmão de altura fixa revela quanto o campo tomou: a soma só fecha se ele ficou nos 56.
+            #expect(height(of: VStack(spacing: 0) { field; Color.clear.frame(height: 44) }) == MDTextFieldMetrics.minHeight + 44)
+            #expect(height(of: VStack(spacing: 0) { Color.clear.frame(height: 44); field }) == MDTextFieldMetrics.minHeight + 44)
+        }
+    }
+    @MainActor @Test func multilineTextFieldStillGrowsWithItsLines() {
+        func height(_ text: String) -> CGFloat {
+            NSHostingController(rootView: MDTextField(text: .constant(text), placeholder: "x", axis: .vertical))
+                .sizeThatFits(in: CGSize(width: 320, height: 800)).height
+        }
+        let one = height("a")
+        let three = height("a\nb\nc")
+        #expect(one == MDTextFieldMetrics.minHeight)
+        #expect(three > one)
+    }
     @MainActor @Test func chipFlowRowsStayEightApart() {
         let host = NSHostingView(rootView: MDChipFlow {
             MDChip("Primeira etiqueta comprida", kind: .assist) {}

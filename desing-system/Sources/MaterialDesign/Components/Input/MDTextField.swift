@@ -241,7 +241,8 @@ public struct MDTextField<Trailing: View>: View {
         .foregroundStyle(a.input)
         .tint(MDRoleStyle(visibleError != nil ? .error : .primary))
         .focusEffectDisabled()
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        // Sem altura flexível: ela subia até o contêiner e o campo tomava a folha inteira fora de uma lista rolável.
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityLabel(label ?? placeholder)
         .accessibilityHint(visibleMessage ?? "")
         if let externalFocus {
