@@ -349,6 +349,31 @@ let onColorPairs: [(MDColorRole, MDColorRole)] = [
     (.onSurfaceVariant, .surfaceVariant),
 ]
 
+/// Faixa de tom que a biblioteca de cor evita para cor de fundo (`DynamicColor.swift`, "awkward zone").
+let avoidedToneBand: Range<Double> = 50..<60
+
+/// Claridade L* (0 a 100) e matiz em graus no CIELAB, branco D65. O "tom" do espaço de cor HCT
+/// do Material é o L* do CIELAB.
+func cielab(_ hex: UInt32) -> (lightness: Double, hue: Double) {
+    func linear(_ shift: UInt32) -> Double {
+        let channel = Double((hex >> shift) & 0xFF) / 255
+        return channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+    }
+    func f(_ t: Double) -> Double { t > 216.0 / 24389 ? cbrt(t) : (24389.0 / 27 * t + 16) / 116 }
+    let r = linear(16), g = linear(8), b = linear(0)
+    let x = (0.41233895 * r + 0.35762064 * g + 0.18051042 * b) / 0.95047
+    let y = 0.2126 * r + 0.7152 * g + 0.0722 * b
+    let z = (0.01932141 * r + 0.11916382 * g + 0.95034478 * b) / 1.08883
+    let hue = atan2(200 * (f(y) - f(z)), 500 * (f(x) - f(y))) * 180 / .pi
+    return (116 * f(y) - 16, hue < 0 ? hue + 360 : hue)
+}
+
+/// Distância angular entre dois matizes, de 0 a 180 graus.
+func hueDistance(_ a: Double, _ b: Double) -> Double {
+    let d = abs(a - b).truncatingRemainder(dividingBy: 360)
+    return min(d, 360 - d)
+}
+
 @Suite struct ColorSchemeGeneratedTests {
     @Test func eightSchemesAreDistinct() { #expect(Set(allSchemeCases.map(\.scheme)).count == 8) }
 
@@ -358,9 +383,22 @@ let onColorPairs: [(MDColorRole, MDColorRole)] = [
     @Test(arguments: allSchemeCases) func scrimAndShadowAreBlack(c: SchemeCase) {
         #expect(c.scheme.scrim == 0x000000 && c.scheme.shadow == 0x000000)
     }
+    /// Na variante fidelity, o contêiner primário do contraste padrão tem o matiz da semente e o tom
+    /// (L*) dela, salvo quando esse tom cai entre 50 e 59: a biblioteca evita essa faixa em cor de
+    /// fundo e leva o tom a 49 no claro e a 60 no escuro.
     @Test(arguments: allSchemeCases.filter { !$0.highContrast })
-    func fidelityKeepsSeedInPrimaryContainer(c: SchemeCase) {
-        #expect(MDContrast.ratio(c.scheme.primaryContainer, c.theme.seed) <= 1.05)
+    func fidelityKeepsSeedFamilyInPrimaryContainer(c: SchemeCase) {
+        let seed = cielab(c.theme.seed)
+        let container = cielab(c.scheme.primaryContainer)
+        let expectedTone = avoidedToneBand.contains(seed.lightness) ? (c.dark ? 60 : 49) : seed.lightness
+        #expect(abs(container.lightness - expectedTone) < 0.5, "\(c.name): L* \(container.lightness), esperado \(expectedTone)")
+        #expect(hueDistance(container.hue, seed.hue) < 2, "\(c.name): matiz \(container.hue), semente \(seed.hue)")
+    }
+    @Test func seedTonesExplainThePrimaryContainers() {
+        #expect(!avoidedToneBand.contains(cielab(MDTheme.blue.seed).lightness))
+        #expect(avoidedToneBand.contains(cielab(MDTheme.pink.seed).lightness))
+        #expect(MDColorScheme.blueLight.primaryContainer == MDTheme.blue.seed)
+        #expect(MDColorScheme.blueDark.primaryContainer == MDTheme.blue.seed)
     }
     @Test(arguments: allSchemeCases) func textOnSurfacesMeetsMinimum(c: SchemeCase) {
         let minimum = c.highContrast ? MDContrast.textMinimumHighContrast : MDContrast.textMinimum
@@ -488,7 +526,8 @@ Expected: compila e grava 8 blocos `static let … = MDColorScheme(` com 34 linh
 - [ ] **Step 8: Rodar e ver passar**
 
 Run: `cd desing-system && swift test --filter ColorSchemeGeneratedTests` → `passed`.
-Se um par de contraste ou a checagem de fidelidade falhar: **não** afrouxe a meta, não edite constante à mão, não troque variante nem semente. Use `superpowers:systematic-debugging` para achar a causa (parâmetro, papel, mapeamento de nomes) e relate ao coordenador os pares que falharam com as razões medidas.
+A fidelidade não exige o contêiner primário igual à semente: a biblioteca evita a faixa de tom 50 a 59 e leva o contêiner a 49 (claro) ou 60 (escuro). Por isso o azul `#0D47A1` (tom 32) sai exato e o rosa `#E91E63` (tom 50,9) sai deslocado, com o mesmo matiz (`fidelityKeepsSeedFamilyInPrimaryContainer`). Se o Joel quiser o rosa exato, o caminho é uma semente rosa com tom fora de 50 a 59, regenerada pelo orquestrador.
+Se um par de contraste ou outra checagem de fidelidade falhar: **não** afrouxe a meta, não edite constante à mão, não troque variante nem semente. Use `superpowers:systematic-debugging` para achar a causa (parâmetro, papel, mapeamento de nomes) e relate ao coordenador os pares que falharam com as razões medidas.
 
 - [ ] **Step 9: Acrescentar ao `README.md` a seção `## Cores geradas`**: o que é gerado (8 esquemas × 34 papéis), os parâmetros (variante fidelity, especificação 2021, contraste 0 e 1,0, sementes), os Steps 3 a 6 desta tarefa como procedimento de regeneração (com o `Package.swift` e o `main.swift` do gerador em blocos de código, para quem regenerar), a regra de que a pasta descartável é apagada e nenhuma linha da biblioteca entra no repositório, e que trocar de variante custa só regenerar.
 

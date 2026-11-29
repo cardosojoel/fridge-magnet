@@ -109,9 +109,16 @@ Todas são **decisão do Claude**, salvo indicação.
   semente rosa `#E91E63` e semente azul-escuro `#0D47A1`. As sementes são escolha do Claude: o
   Joel tinha dito "rosa" e "azul-escuro", sem valores.
 - **Variante "fidelity"**, e não "tonal spot". A "tonal spot" rebaixa a saturação de qualquer
-  semente e deixaria o rosa apagado e o azul-escuro num azul médio; a "fidelity" mantém a cor da
-  semente no contêiner primário e na paleta primária. Trocar de variante custa só regenerar as
-  constantes, e o catálogo mostra o resultado antes de qualquer tela ser tocada.
+  semente e deixaria o rosa apagado e o azul-escuro num azul médio; a "fidelity" mantém o matiz e
+  o croma da semente na paleta primária e no contêiner primário. O tom (L\*) do contêiner
+  primário é o da semente, com uma exceção: a biblioteca evita a faixa de tom de 50 a 59 em cor
+  de fundo e leva o contêiner a 49 no claro ou a 60 no escuro. O azul `#0D47A1` (L\* 32) fica
+  fora da faixa e aparece exato no contêiner; o rosa `#E91E63` (L\* 50,9) cai nela e aparece
+  um pouco deslocado (`#E2165F` no claro, `#FF4E7C` no escuro), com o mesmo matiz. Este desvio
+  foi encontrado na Task 3 e depende de aceite do Joel: se ele quiser o rosa exato no
+  contêiner, o caminho é escolher uma semente rosa com L\* fora de 50 a 59 e regenerar as
+  constantes (aí o teste volta a exigir o contêiner igual à semente). Trocar de variante ou de
+  semente custa só regenerar, e o catálogo mostra o resultado antes de qualquer tela ser tocada.
 - Os esquemas são **constantes geradas uma vez** com a biblioteca oficial de cor do Google
   (`material-color-utilities`, implementação em Swift, commit fixado), rodada fora do app numa
   pasta descartável, depois de conferir que o código só importa `Foundation` e não abre rede,
