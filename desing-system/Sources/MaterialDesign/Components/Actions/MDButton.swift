@@ -77,7 +77,7 @@ extension ButtonStyle where Self == MDButtonStyle {
 public struct MDButtonLabel: View {
     private let title: String
     private let systemImage: String?
-    @ScaledMetric(relativeTo: .body) private var iconSize = MDButtonMetrics.iconSize
+    @ScaledMetric(relativeTo: .subheadline) private var iconSize = MDButtonMetrics.iconSize
 
     public init(title: String, systemImage: String? = nil) {
         self.title = title

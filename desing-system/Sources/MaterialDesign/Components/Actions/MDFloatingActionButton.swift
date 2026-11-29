@@ -76,7 +76,7 @@ public struct MDExtendedFAB: View {
     private let title: String
     private let systemImage: String
     private let action: () -> Void
-    @ScaledMetric(relativeTo: .body) private var iconSize = MDFABMetrics.iconSize
+    @ScaledMetric(relativeTo: .subheadline) private var iconSize = MDFABMetrics.iconSize
 
     public init(title: String, systemImage: String, action: @escaping () -> Void) {
         self.title = title

@@ -71,4 +71,33 @@ func matches(_ c: MDComponentColors, _ r: ColorRow) -> Bool {
         _ = Text(verbatim: "x").mdFloatingActionButton { MDFAB(systemImage: "plus", accessibilityLabel: "x") {} }
         _ = MDExtendedFAB(title: "x", systemImage: "plus") {}
     }
+
+    /// Caixa (largura, altura) dos pixels não brancos da vista renderizada sobre branco, escala 1.
+    @MainActor static func inkSize<V: View>(of view: V, side: Int) -> (width: Int, height: Int)? {
+        let renderer = ImageRenderer(content: view.frame(width: CGFloat(side), height: CGFloat(side)).background(Color.white))
+        renderer.scale = 1
+        guard let image = renderer.cgImage else { return nil }
+        let w = image.width, h = image.height
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        let drew = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drew else { return nil }
+        var minX = w, maxX = -1, minY = h, maxY = -1
+        for y in 0..<h { for x in 0..<w {
+            let i = (y * w + x) * 4
+            if pixels[i] < 250 || pixels[i + 1] < 250 || pixels[i + 2] < 250 { minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y) }
+        } }
+        return maxX < 0 ? (0, 0) : (maxX - minX + 1, maxY - minY + 1)
+    }
+    /// Emoji ou texto como ícone não vaza do quadro de 24: com letra maior que o quadro, o rótulo encolhe para caber.
+    @MainActor @Test func textIconShrinksIntoTheIconFrame() throws {
+        let big = Button(action: {}) { Text(verbatim: "\u{1F44D}").font(.system(size: 60)) }.buttonStyle(MDIconButtonStyle(.standard))
+        let ink = try #require(Self.inkSize(of: big, side: 120))
+        #expect(ink.width > 0 && ink.width <= Int(MDIconButtonMetrics.iconSize) + 2)
+        #expect(ink.height <= Int(MDIconButtonMetrics.iconSize) + 2)
+    }
 }

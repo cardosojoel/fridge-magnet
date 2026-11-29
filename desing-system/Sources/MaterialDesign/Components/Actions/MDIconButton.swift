@@ -71,6 +71,9 @@ public struct MDIconButtonStyle: ButtonStyle {
         ) {
             configuration.label
                 .scaledToFit()
+                // Emoji ou texto como ícone não é redimensionável: encolhe para caber no quadro de 24 em vez de vazar dele.
+                .lineLimit(1)
+                .minimumScaleFactor(0.1)
                 .frame(width: MDIconButtonMetrics.iconSize, height: MDIconButtonMetrics.iconSize)
                 .frame(width: MDIconButtonMetrics.containerSize, height: MDIconButtonMetrics.containerSize)
         }
