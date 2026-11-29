@@ -99,6 +99,7 @@ private struct MDChipContent<Trailing: View>: View {
 }
 
 /// Estilo de botão dos chips interativos: a superfície comum com a opacidade de desabilitado dos chips.
+/// A área tocável passa dos 32 sem mexer no layout, para o conjunto de chips manter as distâncias de 8.
 private struct MDChipButtonStyle: ButtonStyle {
     let colors: MDComponentColors
 
@@ -108,6 +109,7 @@ private struct MDChipButtonStyle: ButtonStyle {
             shape: MDRoundedShape(MDChipMetrics.corner),
             outlineWidth: MDChipMetrics.outlineWidth,
             disabledContainerOpacity: MDChipMetrics.disabledContainerOpacity,
+            growsLayoutToTouchTarget: false,
             isPressed: configuration.isPressed
         ) {
             configuration.label

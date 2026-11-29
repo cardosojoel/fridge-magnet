@@ -197,8 +197,23 @@ public struct MDTextField<Trailing: View>: View {
                 MDRoundedShape(MDTextFieldMetrics.corner, edges: .top).fill(fill)
             }
         }
+        .background { focusSurface }
         .overlay { indicator(a) }
         .overlay { floatingLabel(a) }
+    }
+
+    /// Por trás do contêiner inteiro: o `TextField` de uma linha só ocupa a altura da letra, e o resto dos 56 (respiros,
+    /// linha do rótulo flutuante, ícone inicial) cairia em área vazia. Um toque ali foca o campo, sem `onTapGesture`.
+    /// Fica fora da acessibilidade e do ciclo de foco do teclado: o campo já é o elemento.
+    private var focusSurface: some View {
+        Button {
+            if let externalFocus { externalFocus.wrappedValue = true } else { ownFocus = true }
+        } label: {
+            Color.clear.contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusable(false)
+        .accessibilityHidden(true)
     }
 
     private func inputArea(_ a: MDTextFieldAppearance) -> some View {

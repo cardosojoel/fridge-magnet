@@ -142,3 +142,36 @@ func inputMatches(_ c: MDComponentColors, _ r: InputColorRow) -> Bool {
         _ = MDSegmentedButton(selection: .constant(1), segments: [MDSegment(1, title: "a"), MDSegment(2, title: "b")], accessibilityLabel: "x")
     }
 }
+
+// Correção — rodada 1
+#if canImport(AppKit)
+import AppKit
+#endif
+
+@Suite struct InputTouchTargetTests {
+    @Test func hitOutsetsGrowOnlyWhatIsBelowTheMinimum() {
+        let o = MDTouchTarget.hitOutsets(for: CGSize(width: 40, height: 32), minimum: 48)
+        #expect(o.width == 4 && o.height == 8)
+        let big = MDTouchTarget.hitOutsets(for: CGSize(width: 120, height: 56), minimum: 48)
+        #expect(big.width == 0 && big.height == 0)
+        let mac = MDTouchTarget.hitOutsets(for: CGSize(width: 80, height: 32), minimum: 36)
+        #expect(mac.width == 0 && mac.height == 2)
+    }
+
+    #if canImport(AppKit)
+    /// O alvo de toque do chip não pode inflar o layout: o desenho e a distância entre linhas são os de 32.
+    @MainActor @Test func chipKeepsItsDesignHeightInLayout() {
+        for kind in MDChipKind.allCases {
+            let host = NSHostingView(rootView: MDChip("Etiqueta", kind: kind) {})
+            #expect(host.fittingSize.height == MDChipMetrics.height)
+        }
+    }
+    @MainActor @Test func chipFlowRowsStayEightApart() {
+        let host = NSHostingView(rootView: MDChipFlow {
+            MDChip("Primeira etiqueta comprida", kind: .assist) {}
+            MDChip("Segunda etiqueta comprida", kind: .assist) {}
+        }.frame(width: 120))
+        #expect(host.fittingSize.height == 2 * MDChipMetrics.height + MDChipMetrics.spacing)
+    }
+    #endif
+}

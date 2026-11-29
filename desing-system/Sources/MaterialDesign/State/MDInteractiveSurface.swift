@@ -3,6 +3,8 @@ import SwiftUI
 
 /// Superfície comum dos controles: contêiner, sombra, camada de estado e contorno, com a área de toque mínima.
 /// O chamador entrega o rótulo já com o espaço interno e a altura mínima do componente.
+/// Por padrão a área de toque mínima entra no layout (`mdTouchTarget()`); com `growsLayoutToTouchTarget: false` só a área
+/// tocável cresce e o layout fica do tamanho do desenho, para controles que vivem juntos (chips).
 /// Mantém o anel de foco do sistema (não desliga `focusEffect`) e não tem ripple.
 public struct MDInteractiveSurface<Label: View>: View {
     private let colors: MDComponentColors
@@ -11,6 +13,7 @@ public struct MDInteractiveSurface<Label: View>: View {
     private let disabledContainerOpacity: Double
     private let disabledContainerRole: MDColorRole
     private let disabledElevation: MDElevation
+    private let growsLayoutToTouchTarget: Bool
     private let isPressed: Bool
     private let label: Label
 
@@ -25,6 +28,7 @@ public struct MDInteractiveSurface<Label: View>: View {
         disabledContainerOpacity: Double = MDDisabledOpacity.buttonContainer,
         disabledContainerRole: MDColorRole = .onSurface,
         disabledElevation: MDElevation = .level0,
+        growsLayoutToTouchTarget: Bool = true,
         isPressed: Bool,
         @ViewBuilder label: () -> Label
     ) {
@@ -34,6 +38,7 @@ public struct MDInteractiveSurface<Label: View>: View {
         self.disabledContainerOpacity = disabledContainerOpacity
         self.disabledContainerRole = disabledContainerRole
         self.disabledElevation = disabledElevation
+        self.growsLayoutToTouchTarget = growsLayoutToTouchTarget
         self.isPressed = isPressed
         self.label = label()
     }
@@ -63,6 +68,15 @@ public struct MDInteractiveSurface<Label: View>: View {
             }
             .onHover { isHovered = $0 }
             .mdAnimation(.stateLayer, value: state)
-            .mdTouchTarget()
+            .modifier(MDSurfaceTouchTarget(growsLayout: growsLayoutToTouchTarget))
+    }
+}
+
+private struct MDSurfaceTouchTarget: ViewModifier {
+    let growsLayout: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if growsLayout { content.mdTouchTarget() } else { content.mdTouchTargetHitAreaOnly() }
     }
 }
