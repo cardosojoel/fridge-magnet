@@ -50,7 +50,7 @@ Parâmetros:
 - Nível de contraste 0,0 (padrão) e 1,0 ("Aumentar contraste"), claro e escuro.
 - Sementes: azul `#0D47A1` e rosa `#E91E63` (as de `MDTheme.seed`).
 
-O que a variante fidelity garante no contêiner primário (contraste padrão): o matiz e a saturação da semente e o tom (claridade L*) dela, salvo quando esse tom cai entre 50 e 59, faixa que a biblioteca evita para cor de fundo. A semente azul tem tom 32, e o contêiner primário é a própria semente (`0x0D47A1`) no claro e no escuro. A semente rosa tem tom 50,9: o contêiner vai a tom 49 no claro (`0xE2165F`) e a 60 no escuro (`0xFF4E7C`), com o mesmo matiz. No alto contraste, a biblioteca escurece ou clareia o contêiner para atingir o contraste pedido.
+O que a variante fidelity garante no contêiner primário (contraste padrão): o matiz da semente, a saturação dela até onde o sRGB permite, e o tom (claridade L*) dela, salvo quando esse tom cai entre 50 e 59, faixa que a biblioteca evita para cor de fundo. A semente azul tem tom 32, e o contêiner primário é a própria semente (`0x0D47A1`) no claro e no escuro. A semente rosa tem tom 50,9: o contêiner vai a tom 49 no claro (`0xE2165F`) e a 60 no escuro (`0xFF4E7C`), com o mesmo matiz. No alto contraste, a biblioteca escurece ou clareia o contêiner para atingir o contraste pedido.
 
 ### Como regenerar
 
@@ -152,4 +152,4 @@ Nada da biblioteca entra neste repositório. Ela é baixada, auditada, compilada
    rm -rf "$GEN"
    ```
 
-Trocar de variante (por exemplo, de fidelity para tonal spot) ou de semente custa só mudar o `main.swift` e regenerar; o resto do pacote lê os papéis e não muda. Se o tom de uma semente nova cair entre 50 e 59, o teste do contêiner primário já espera o ajuste para 49 ou 60.
+Trocar de variante (por exemplo, de fidelity para tonal spot) ou de semente custa mudar o `main.swift`, regenerar e ajustar o teste `seedTonesExplainThePrimaryContainers`, que fixa de propósito o que vale para as sementes de hoje (a azul fora da faixa de tom 50 a 59 e igual ao contêiner; a rosa dentro da faixa). O resto do pacote lê os papéis e não muda. O teste `fidelityKeepsSeedFamilyInPrimaryContainer` já aceita qualquer semente: se o tom dela cair entre 50 e 59, ele espera o ajuste para 49 ou 60. Regenerar é rodar de novo código de terceiros: só com autorização do Joel.

@@ -321,6 +321,7 @@ EOF
 - [ ] **Step 1: Escrever o teste que falha**
 
 ```swift
+import Foundation
 import Testing
 @testable import MaterialDesign
 
