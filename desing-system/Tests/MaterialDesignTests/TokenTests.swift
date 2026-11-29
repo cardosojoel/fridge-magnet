@@ -20,6 +20,26 @@ import SwiftUI
         #expect(path.contains(CGPoint(x: 0.5, y: 55.5)))
         #expect(!path.contains(CGPoint(x: 0.5, y: 0.5)))
     }
+    @Test func insetReducesTheCornerRadiusLikeSystemShapes() {
+        let rect = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let inner = rect.insetBy(dx: 6, dy: 6)
+        let ours = MDRoundedShape(.medium).inset(by: 6).path(in: rect)
+        let system = RoundedRectangle(cornerRadius: 6, style: .continuous).path(in: inner)
+        #expect(ours.contains(CGPoint(x: 7.5, y: 12)))
+        for x in stride(from: 0.5, to: 100, by: 1.0) {
+            for y in stride(from: 0.5, to: 100, by: 1.0) {
+                let point = CGPoint(x: x, y: y)
+                #expect(ours.contains(point) == system.contains(point), "\(point)")
+            }
+        }
+    }
+    @Test func insetCapsuleStaysACapsuleAndOversizedInsetIsEmpty() {
+        let rect = CGRect(x: 0, y: 0, width: 100, height: 40)
+        let capsule = MDRoundedShape(.full).inset(by: 2).path(in: rect)
+        #expect(capsule.contains(CGPoint(x: 50, y: 20)))
+        #expect(!capsule.contains(CGPoint(x: 3, y: 3)))
+        #expect(MDRoundedShape(.medium).inset(by: 30).path(in: CGRect(x: 0, y: 0, width: 50, height: 50)).isEmpty)
+    }
     @Test func spacingGrid() { #expect(MDSpacing.scale == [4, 8, 12, 16, 24, 32, 48, 64]) }
     @Test func elevationLevels() {
         #expect(MDElevation.allCases.map(\.dp) == [0, 1, 3, 6, 8, 12])

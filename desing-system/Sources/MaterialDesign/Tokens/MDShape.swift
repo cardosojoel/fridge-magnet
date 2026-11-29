@@ -56,13 +56,20 @@ public struct MDRoundedShape: InsettableShape {
     public func path(in rect: CGRect) -> Path {
         let inner = rect.insetBy(dx: insetAmount, dy: insetAmount)
         guard inner.width > 0, inner.height > 0 else { return Path() }
-        let r = corner.resolvedRadius(in: inner.size)
+        let r = innerRadius(in: inner.size)
         let bottom: CGFloat = edges == .all ? r : 0
         return UnevenRoundedRectangle(
             topLeadingRadius: r, bottomLeadingRadius: bottom,
             bottomTrailingRadius: bottom, topTrailingRadius: r,
             style: .continuous
         ).path(in: inner)
+    }
+
+    /// Raio no retângulo já recuado. Como nas formas do SwiftUI, o recuo é subtraído do raio, para que
+    /// o contorno de `strokeBorder` acompanhe a curva do fundo; a cápsula (`full`) refaz o raio pelo lado menor.
+    private func innerRadius(in size: CGSize) -> CGFloat {
+        guard let radius = corner.radius else { return corner.resolvedRadius(in: size) }
+        return min(max(0, radius - insetAmount), min(size.width, size.height) / 2)
     }
 
     public func inset(by amount: CGFloat) -> MDRoundedShape {
