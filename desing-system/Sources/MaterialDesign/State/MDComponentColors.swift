@@ -2,7 +2,8 @@
 import Foundation
 
 /// Cores, contorno e elevação de um controle em repouso, como papéis do Material.
-/// `disabled(containerOpacity:)` devolve a versão desabilitada, igual para todo componente.
+/// `disabled(containerOpacity:containerRole:elevation:)` devolve a versão desabilitada: conteúdo e contorno seguem o mesmo
+/// padrão em todo componente, e o contêiner, o papel e a elevação são parâmetros para os que fogem dele (o cartão, o campo de texto).
 public struct MDComponentColors: Equatable, Sendable {
     public var container: MDRoleStyle?
     public var content: MDRoleStyle
