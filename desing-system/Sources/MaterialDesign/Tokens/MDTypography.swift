@@ -2,6 +2,11 @@
 // O estilo de texto da Apple (`textStyle`) que rege a escala não vem de token: é decisão deste pacote,
 // aproximada por papel e tamanho. Tracking fica em 0 (o da fonte do sistema).
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// Pesos de fonte do Material (400, 500, 700), traduzidos para o peso do sistema.
 public enum MDFontWeight: Int, CaseIterable, Sendable {
@@ -45,12 +50,20 @@ public struct MDTypeStyle: Equatable, Sendable {
         self.textStyle = textStyle
     }
 
-    /// Espaço extra entre linhas no tamanho base: altura de linha menos tamanho.
-    public var lineSpacing: CGFloat { lineHeight - size }
+    /// Medidas para um tamanho já escalado. A altura de linha do token cresce na mesma proporção do
+    /// tamanho; como o SwiftUI soma a entrelinha à altura natural da fonte (maior que o tamanho em
+    /// pontos), a entrelinha é a altura de linha escalada menos essa altura natural, nunca negativa.
+    public func metrics(scaledSize: CGFloat, naturalLineHeight: CGFloat) -> MDTypeMetrics {
+        let scaledLineHeight = scaledSize * lineHeight / size
+        return MDTypeMetrics(size: scaledSize, lineSpacing: max(0, scaledLineHeight - naturalLineHeight))
+    }
 
-    /// Medidas para um tamanho já escalado: a entrelinha cresce na mesma proporção do tamanho.
+    /// Medidas para um tamanho já escalado, usando a altura natural da fonte do sistema nesse tamanho e peso.
     public func metrics(scaledSize: CGFloat) -> MDTypeMetrics {
-        MDTypeMetrics(size: scaledSize, lineSpacing: scaledSize * lineHeight / size - scaledSize)
+        metrics(
+            scaledSize: scaledSize,
+            naturalLineHeight: MDSystemFont.naturalLineHeight(size: scaledSize, weight: weight)
+        )
     }
 }
 
@@ -83,6 +96,40 @@ public enum MDTypeRole: String, CaseIterable, Sendable {
         }
     }
 }
+
+/// Altura natural de linha (sem entrelinha extra) da fonte do sistema, a mesma que o SwiftUI usa.
+enum MDSystemFont {
+    static func naturalLineHeight(size: CGFloat, weight: MDFontWeight) -> CGFloat {
+        #if canImport(UIKit)
+        return UIFont.systemFont(ofSize: size, weight: weight.platformWeight).lineHeight
+        #else
+        let font = NSFont.systemFont(ofSize: size, weight: weight.platformWeight)
+        return font.ascender - font.descender + font.leading
+        #endif
+    }
+}
+
+#if canImport(UIKit)
+extension MDFontWeight {
+    fileprivate var platformWeight: UIFont.Weight {
+        switch self {
+        case .regular: .regular
+        case .medium: .medium
+        case .bold: .bold
+        }
+    }
+}
+#else
+extension MDFontWeight {
+    fileprivate var platformWeight: NSFont.Weight {
+        switch self {
+        case .regular: .regular
+        case .medium: .medium
+        case .bold: .bold
+        }
+    }
+}
+#endif
 
 private struct MDTypographyModifier: ViewModifier {
     private let style: MDTypeStyle
