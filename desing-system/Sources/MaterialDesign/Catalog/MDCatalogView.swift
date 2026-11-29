@@ -67,7 +67,7 @@ public struct MDCatalogView: View {
 
 // MARK: - Painel
 
-private struct MDCatalogPanel: View {
+struct MDCatalogPanel: View {
     let variant: MDCatalogVariant
     let section: MDCatalogSection
     let highContrast: Bool
@@ -81,11 +81,13 @@ private struct MDCatalogPanel: View {
         }
         .padding(MDSpacing.s16)
         .frame(maxWidth: .infinity, alignment: .topLeading)
+        // O fundo e o recorte vêm antes dos `.environment`: um modificador de ambiente só vale para o que ele
+        // envolve, e o fundo precisa se resolver com o tema, o esquema e o contraste do próprio painel.
+        .mdBackground()
+        .clipShape(MDRoundedShape(.medium))
         .environment(\.mdTheme, variant.theme)
         .environment(\.colorScheme, variant.colorScheme)
         .environment(\.mdHighContrastOverride, highContrast)
-        .mdBackground()
-        .clipShape(MDRoundedShape(.medium))
     }
 
     @ViewBuilder private var content: some View {
