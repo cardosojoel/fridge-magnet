@@ -60,11 +60,11 @@ public struct MDCard<Content: View>: View {
         let shape = MDRoundedShape(MDCardMetrics.corner)
         content
             .padding(padding)
+            .clipShape(shape)
             .background {
                 shape.fill(MDRoleStyle(variant.container))
                     .mdShadow(variant.elevation)
             }
-            .clipShape(shape)
             .overlay {
                 if let outline = variant.outline {
                     shape.strokeBorder(MDRoleStyle(outline), lineWidth: MDCardMetrics.outlineWidth)

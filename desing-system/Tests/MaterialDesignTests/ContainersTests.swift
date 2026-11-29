@@ -43,4 +43,30 @@ import SwiftUI
         _ = MDDivider(leadingInset: MDDividerMetrics.listInset)
         _ = MDSheetHeader(title: "x").mdSheetStyle()
     }
+    /// Renderiza a vista sobre fundo branco (escala 1) e devolve a luminância vermelha (0 a 1) do pixel (x, y).
+    @MainActor static func redChannel<V: View>(of view: V, size: CGSize, x: Int, y: Int) -> Double? {
+        let renderer = ImageRenderer(content: view.frame(width: size.width, height: size.height).background(Color.white))
+        renderer.scale = 1
+        guard let image = renderer.cgImage, x < image.width, y < image.height else { return nil }
+        var pixel = [UInt8](repeating: 0, count: 4)
+        let drew = pixel.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+            context.draw(image, in: CGRect(x: -x, y: -(image.height - 1 - y), width: image.width, height: image.height))
+            return true
+        }
+        return drew ? Double(pixel[0]) / 255 : nil
+    }
+    /// A sombra do cartão elevated sai da forma; o recorte do conteúdo não pode apagá-la.
+    @MainActor @Test func elevatedCardKeepsItsShadowOutsideTheShape() throws {
+        func card(_ variant: MDCardVariant) -> some View {
+            MDCard(variant) { Color.clear.frame(width: 60, height: 40) }.padding(10)
+        }
+        // Cartão ocupa x 10...102, y 10...82 (92 x 72); a amostra fica 1 pt abaixo da borda inferior.
+        let size = CGSize(width: 112, height: 92)
+        let elevated = try #require(Self.redChannel(of: card(.elevated), size: size, x: 56, y: 83))
+        let filled = try #require(Self.redChannel(of: card(.filled), size: size, x: 56, y: 83))
+        #expect(filled == 1)
+        #expect(elevated < 0.99)
+    }
 }
