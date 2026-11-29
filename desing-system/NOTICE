@@ -1,0 +1,20 @@
+MaterialDesign (pasta desing-system do FridgeMagnet)
+
+Implementação própria, em SwiftUI, que segue a especificação do Material Design 3.
+Este pacote não contém código de terceiros.
+
+Os valores de token (cor por papel, tipografia, forma, elevação, estado, movimento e medidas de
+componente) foram convertidos para Swift a partir de:
+  material-components/material-web - https://github.com/material-components/material-web
+  commit 875a8b6b8827de2efdd51fc0c387c90b9954404a
+  tokens/versions/latest/sass/ (Google Material 3, versão 34.0.21) e
+  tokens/versions/v0_192/_md-comp-outlined-segmented-button.scss (versão v0.192)
+  Copyright 2023 e 2026 Google LLC. Licença Apache 2.0: https://www.apache.org/licenses/LICENSE-2.0
+
+As constantes de cor foram calculadas com:
+  material-foundation/material-color-utilities - https://github.com/material-foundation/material-color-utilities
+  commit 0f07b68759989d4e065b806229daba6ad000695d, implementação Swift (pasta swift/),
+  executada fora deste repositório. Copyright 2023 Google LLC. Licença Apache 2.0.
+Nenhuma linha da material-color-utilities está neste repositório; só os valores que ela calculou.
+
+"Material Design" e "Google" são marcas do Google LLC e aparecem aqui só para indicar a origem.
