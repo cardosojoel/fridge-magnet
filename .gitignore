@@ -1,8 +1,12 @@
-.planning/research/.cache/
+# Migração do GSD para o Superpowers (06/11/2026): saíram daqui `.planning/research/.cache/`
+# (cache das pesquisas do GSD) e `.gsd/` (sentinela de isolamento de worktree do GSD), que só
+# existiam para o GSD. A versão anterior deste arquivo ficou no backup local da migração.
 
-# Worktrees criados pelos executores GSD durante execução paralela de fases — efêmeros, nunca versionados
+# Worktrees nativos do Claude Code (EnterWorktree e subagentes isolados), usados pelo
+# Superpowers para executar planos — efêmeros, nunca versionados
 .claude/worktrees/
-.gsd/
+# Pasta de worktree que o Superpowers usa quando não há ferramenta nativa (using-git-worktrees)
+.worktrees/
 
 # Build artifacts
 .build/
@@ -22,6 +26,10 @@ client/Local.xcconfig
 client/FridgeMagnet.xcodeproj/
 client/FridgeMagnet/Info.plist
 client/FridgeMagnet/FridgeMagnet.entitlements
+
+# Backup local da migração do GSD para o Superpowers (06/11/2026): histórico do
+# planejamento e textos originais dos prompts — fica só nesta máquina, nunca versionado
+.backup/
 
 # Planejamento e instruções locais de agente — ficam na máquina, fora do repositório
 .planning/
