@@ -516,6 +516,14 @@ EOF
 
 ### Task 4: Tipografia — escala do Material sobre a fonte do sistema
 
+> **Nota do orquestrador (29/11/2026, depois da execução):** a revisão desta tarefa mostrou que a
+> fórmula de entrelinha do plano (`lineHeight − size`) deixava o passo entre linhas de 3 a 7 pt acima
+> do token do Material, porque a fonte do sistema já tem altura natural maior que o tamanho. O código
+> entregue calcula `max(0, tamanho escalado × lineHeight ÷ size − altura natural da fonte)` por
+> `metrics(scaledSize:naturalLineHeight:)` e não tem mais `MDTypeStyle.lineSpacing`. Onde as
+> Interfaces e o Step 1 abaixo divergem disso, vale o código. Nenhuma outra tarefa consome o que mudou.
+
+
 **Depende de:** Task 1. **Paralelo:** grupo `fundacao` (com Tasks 2 e 5).
 
 **Files:**
