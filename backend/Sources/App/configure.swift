@@ -161,7 +161,7 @@ func configure(_ app: Application) async throws {
     // MARK: Push notifications (APNs) — plano 01-11, D-16 opção c ("híbrido: cliente
     // informa, backend corrige") aprovada no checkpoint da Task 1.
     // Fora de `.testing`, a ausência de qualquer uma das quatro variáveis aborta o boot com
-    // mensagem explícita — mesma disciplina de `assertRuntimeDatabaseRole` logo abaixo:
+    // mensagem explícita — mesma disciplina de `RuntimeDatabaseRoleGuard` logo abaixo:
     // silêncio aqui significa "sobe e só falha no primeiro envio", o pior modo de falha
     // possível para push (T-11-07).
     if app.environment == .testing {
@@ -208,13 +208,16 @@ func configure(_ app: Application) async throws {
         app.objectStorageClient = SotoS3ObjectStorageClient(config: r2Config, awsClient: awsClient)
     }
 
-    // MARK: Asserção de papel de banco no boot.
-    // Fora de `.testing`, servir com `fridgemagnet_owner` desativaria a Row-Level Security que o
-    // plano 01-02 instala nas tabelas de tenant — e o sintoma seria silêncio: tudo
-    // funcionaria e nada estaria isolado. Abortar o processo é a única resposta segura.
-    if app.environment != .testing {
-        try await assertRuntimeDatabaseRole(app)
+    // MARK: Trava de papel de banco no boot (A17).
+    // Mede o privilégio real do papel de runtime no catálogo do Postgres — superusuário,
+    // BYPASSRLS, CREATEROLE, dono (ou membro do dono) das tabelas, ou membro de papel privilegiado — e
+    // recusa subir. Em todo ambiente: em `.testing` é o que impede a suíte de passar os
+    // testes de isolamento contra um papel que não é isolado. O erro sobe de `configure` e
+    // o `Entrypoint` encerra o processo.
+    guard let runtimeSQL = app.db(.psql) as? SQLDatabase else {
+        fatalError("Banco de runtime (.psql) não é um SQLDatabase — impossível conferir o papel")
     }
+    try await RuntimeDatabaseRoleGuard.enforce(on: runtimeSQL)
 
     // MARK: Rotas.
     app.get("health", use: healthCheck)
@@ -227,21 +230,6 @@ func configure(_ app: Application) async throws {
     // checagem em runtime (T-11-04, ver `DeviceController.registerDevRoutes`).
     if app.environment == .development {
         try DeviceController.registerDevRoutes(app)
-    }
-}
-
-/// `SELECT current_user` real contra o banco de runtime (`.psql`, papel `fridgemagnet_app`
-/// esperado). Aborta o processo se o resultado for `fridgemagnet_owner` — ver comentário acima.
-private func assertRuntimeDatabaseRole(_ app: Application) async throws {
-    guard let sql = app.db(.psql) as? SQLDatabase else {
-        fatalError("Banco de runtime (.psql) não é um SQLDatabase — impossível checar current_user")
-    }
-    guard let row = try await sql.raw("SELECT current_user").first() else {
-        fatalError("SELECT current_user não devolveu nenhuma linha")
-    }
-    let currentUser = try row.decode(column: "current_user", as: String.self)
-    guard currentUser != "fridgemagnet_owner" else {
-        fatalError("Backend conectado como fridgemagnet_owner — recusando subir (desativaria a RLS do plano 01-02)")
     }
 }
 
