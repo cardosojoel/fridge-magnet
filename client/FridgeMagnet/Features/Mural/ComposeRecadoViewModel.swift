@@ -156,9 +156,12 @@ final class ComposeRecadoViewModel {
     /// e só o `submit()` a tira dele — bloquear `pending` deixaria o botão Postar desabilitado
     /// para sempre com qualquer foto anexada (deadlock real visto no primeiro teste com foto,
     /// 2026-08-17). Marcar alguém nunca entra nesta conta — menção é sempre opcional
-    /// (D-01/D-05).
+    /// (D-01/D-05). Depois de publicado, o botão reenvia ou conclui e nunca trava, mesmo num
+    /// recado só de foto com todas falhadas (A13).
     var canSubmit: Bool {
         guard !isSubmitting, !hasUploadInFlight else { return false }
+        // Depois de publicado, o botão reenvia ou conclui e nunca trava (A13).
+        if isRecadoPublished { return true }
         let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasUsablePhoto = stagedPhotos.contains { photo in
             switch photo.uploadState {
@@ -171,6 +174,27 @@ final class ComposeRecadoViewModel {
 
     private var hasUploadInFlight: Bool {
         stagedPhotos.contains { $0.uploadState == .uploading }
+    }
+
+    /// O recado desta tela já existe no servidor (criado ou salvo nesta sessão). A partir
+    /// daqui o botão só cuida das fotos deste recado, e a tela trava o resto do conteúdo (A13).
+    var isRecadoPublished: Bool { lastKnownRecadoID != nil }
+
+    /// Alguma foto ainda precisa ir para o recado: `.pending` ou `.failed`.
+    private var hasPhotosToSend: Bool {
+        stagedPhotos.contains { $0.uploadState == .pending || $0.uploadState == .failed }
+    }
+
+    /// Rótulo do botão de enviar (A13): antes de publicar, o de cada modo; depois, "Enviar
+    /// fotos" enquanto sobra foto pendente ou falhada, e "Concluir" quando não sobra nada.
+    var submitLabel: String {
+        guard isRecadoPublished else {
+            switch mode {
+            case .new: return FMCopy.muralComposeSubmitCTANew
+            case .editing: return FMCopy.muralComposeSubmitCTAEditing
+            }
+        }
+        return hasPhotosToSend ? FMCopy.muralComposeRetryPhotosCTA : FMCopy.muralComposeDoneCTA
     }
 
     private let notificationCenter: any LocalNotificationScheduling
@@ -254,8 +278,27 @@ final class ComposeRecadoViewModel {
         })
     }
 
+    /// Se a foto pode sair da tela (A13). Antes de publicar, toda foto é rascunho e sai.
+    /// Depois de publicar, só sai foto que ainda não está no recado: `.pending` ou `.failed`.
+    /// Uma `.uploaded` já foi confirmada no servidor e continua no recado; tirá-la só daqui
+    /// faria a pessoa achar que ela saiu. Uma `.uploading` está em voo.
+    func canRemovePhoto(id: UUID) -> Bool {
+        guard let photo = stagedPhotos.first(where: { $0.id == id }) else { return false }
+        guard isRecadoPublished else { return true }
+        switch photo.uploadState {
+        case .pending, .failed: return true
+        case .uploading, .uploaded: return false
+        }
+    }
+
     func removePhoto(id: UUID) {
+        guard canRemovePhoto(id: id) else { return }
         stagedPhotos.removeAll { $0.id == id }
+        // Recado publicado e nada mais para enviar: o rótulo vira "Concluir", e a mensagem
+        // de falha parcial de antes não pode continuar no rodapé (A13).
+        if isRecadoPublished, !hasPhotosToSend {
+            errorMessage = nil
+        }
     }
 
     /// Substitui o conjunto de menções pelo devolvido por `MentionPickerView` — não altera
@@ -301,9 +344,24 @@ final class ComposeRecadoViewModel {
     /// `uploaded`. O recado tem de existir antes de qualquer chave de objeto, porque a chave é
     /// escopada pelo recado.
     /// Devolve o `SubmitOutcome`; `closeCompose` só roda em `.published` (A12).
+    /// Depois que o recado existe nesta sessão, Postar só envia as fotos pendentes ou
+    /// falhadas desse recado (A13).
     @discardableResult
     func submit(onSuccess: (RecadoDTO) -> Void, closeCompose: () -> Void = {}) async -> SubmitOutcome {
-        guard !isSubmitting else { return .alreadyInFlight }
+        guard !isSubmitting, !hasUploadInFlight else { return .alreadyInFlight }
+
+        // A13: o recado desta tela já existe. Tocar de novo nunca cria nem salva outra vez:
+        // devolve as fotos que falharam para a fila e as envia para o MESMO recado. Não chama
+        // `onSuccess` de novo (o feed já recebeu o recado; inserir de novo duplicaria o
+        // cartão) e não revalida o lembrete, que o servidor já aceitou.
+        if let recadoID = lastKnownRecadoID {
+            isSubmitting = true
+            errorMessage = nil
+            defer { isSubmitting = false }
+            requeueFailedPhotos()
+            await uploadPendingPhotos(recadoID: recadoID)
+            return finishPublication(closeCompose: closeCompose)
+        }
 
         // Revalidação do lembrete ANTES de qualquer chamada de rede (D-16): a folha de
         // configuração bloqueia a combinação inválida na hora da escolha, mas o tempo
@@ -344,26 +402,33 @@ final class ComposeRecadoViewModel {
     /// reenvia as outras, que já resolveram (`uploaded`) ou continuam falhadas até sua própria
     /// retentativa.
     func retryUpload(photoID: UUID) async {
+        guard !isSubmitting else { return }
         guard let recadoID = lastKnownRecadoID else { return }
         guard let index = stagedPhotos.firstIndex(where: { $0.id == photoID }) else { return }
         guard stagedPhotos[index].uploadState == .failed else { return }
         let photo = stagedPhotos[index]
+        // Em voo desde o pedido do link até o confirm voltar (A13): sem isso, o botão de
+        // enviar pegaria a mesma foto ainda marcada como falha e ela subiria duas vezes, ou
+        // fecharia a tela com o confirm em voo.
+        setUploadState(photoID: photo.id, to: .uploading)
 
         do {
             let presigned = try await apiClient.presignPhotoUploads(
                 recadoID: recadoID,
                 slots: [PhotoUploadSlotRequest(contentType: photo.contentType, byteSize: photo.data.count)]
             )
-            guard let upload = presigned.uploads.first else { return }
-            setUploadState(photoID: photo.id, to: .uploading)
+            guard let upload = presigned.uploads.first else {
+                setUploadState(photoID: photo.id, to: .failed)
+                return
+            }
             try await photoUploadService.upload(data: photo.data, to: upload.uploadURL, contentType: photo.contentType)
-            setUploadState(photoID: photo.id, to: .uploaded(objectKey: upload.objectKey))
             // A data de captura é a da ÚNICA foto envolvida na retentativa — lida da própria
             // `StagedPhoto`, nunca de outra da mesma sessão de compose (D-11).
             _ = try await apiClient.confirmPhotoUploads(
                 recadoID: recadoID,
                 photos: [ConfirmPhotoUploadItem(objectKey: upload.objectKey, capturedAt: photo.capturedAt)]
             )
+            setUploadState(photoID: photo.id, to: .uploaded(objectKey: upload.objectKey))
             if !stagedPhotos.contains(where: { $0.uploadState == .failed }) {
                 errorMessage = nil
             }
@@ -426,13 +491,20 @@ final class ComposeRecadoViewModel {
             let slots = pending.map { PhotoUploadSlotRequest(contentType: $0.contentType, byteSize: $0.data.count) }
             presigned = try await apiClient.presignPhotoUploads(recadoID: recadoID, slots: slots)
         } catch APIClientError.apiError(.photoLimitExceeded) {
-            // Nenhum envio é tentado quando o presign já recusa o lote inteiro.
+            // Nenhum envio é tentado quando o presign já recusa o lote inteiro, e as fotos do
+            // pedido viram falha, nunca ficam pendentes girando (A13).
+            markFailed(photoIDs: pending.map(\.id))
             errorMessage = FMCopy.muralComposePhotoCapReached
             return
         } catch {
+            markFailed(photoIDs: pending.map(\.id))
             errorMessage = FMCopy.muralComposePhotoUploadPartialFailure
             return
         }
+
+        // Resposta com menos links do que fotos (A13): `zip` abaixo cortaria em silêncio e as
+        // que sobram ficariam pendentes para sempre. Viram falha, com retentativa.
+        markFailed(photoIDs: pending.dropFirst(presigned.uploads.count).map(\.id))
 
         // Cada par (chave, data de captura) é acumulado no MESMO laço que envia a foto — a
         // data vem da própria `StagedPhoto` daquela iteração, nunca de um índice paralelo
@@ -482,6 +554,23 @@ final class ComposeRecadoViewModel {
             if case .uploaded(let key) = stagedPhotos[index].uploadState, keys.contains(key) {
                 stagedPhotos[index].uploadState = .failed
             }
+        }
+    }
+
+    /// Devolve toda foto `.failed` para a fila (`.pending`) antes de um reenvio pelo botão
+    /// principal (A13).
+    private func requeueFailedPhotos() {
+        for index in stagedPhotos.indices where stagedPhotos[index].uploadState == .failed {
+            stagedPhotos[index].uploadState = .pending
+        }
+    }
+
+    /// Marca como `.failed` toda foto cujo id está na lista (A13): presign recusado ou sem
+    /// link para ela.
+    private func markFailed(photoIDs: [UUID]) {
+        let ids = Set(photoIDs)
+        for index in stagedPhotos.indices where ids.contains(stagedPhotos[index].id) {
+            stagedPhotos[index].uploadState = .failed
         }
     }
 }

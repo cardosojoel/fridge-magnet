@@ -203,6 +203,12 @@ enum FMCopy {
     static let muralComposeSubmitCTANew = "Postar"
     /// String exata do Copywriting Contract (linha "Compose submit CTA (editing)").
     static let muralComposeSubmitCTAEditing = "Salvar"
+    /// Rótulo do botão de enviar depois que o recado já foi publicado e alguma foto ficou
+    /// para trás (A13): o toque só reenvia as fotos deste mesmo recado, nunca cria outro.
+    static let muralComposeRetryPhotosCTA = "Enviar fotos"
+    /// Rótulo do botão de enviar quando o recado já foi publicado e não sobrou foto para
+    /// enviar (A13): o toque só fecha a tela.
+    static let muralComposeDoneCTA = "Concluir"
     /// String exata do Copywriting Contract (linha "Compose — add photos button").
     static let muralComposeAddPhotosCTA = "Adicionar fotos"
     /// Contador "{n}/10" mostrado ao lado do botão de adicionar fotos, uma vez que há pelo
