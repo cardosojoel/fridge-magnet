@@ -15,6 +15,12 @@ struct FMReactionBar: View {
     let myReaction: ReactionKind?
     let onTap: (ReactionKind) -> Void
 
+    /// Entradas da linha de resumo: contagem maior que zero e tipo que esta versão conhece
+    /// (A18). Reação nova do servidor não aparece nem soma, e nunca repete o `id` do `ForEach`.
+    static func visibleSummaryEntries(_ reactions: [ReactionCountDTO]) -> [ReactionCountDTO] {
+        reactions.filter { $0.count > 0 && $0.kind != .unknown }
+    }
+
     /// Variante e estado de alternância do botão de uma reação: desligado `.standard` (sem
     /// contêiner), ligado `.tonal` (contêiner de cor própria).
     static func buttonAppearance(isSelected: Bool) -> (variant: MDIconButtonVariant, isSelected: Bool) {
@@ -53,14 +59,14 @@ struct FMReactionBar: View {
     }
 
     private var totalCount: Int {
-        reactions.reduce(0) { $0 + $1.count }
+        Self.visibleSummaryEntries(reactions).reduce(0) { $0 + $1.count }
     }
 
     /// Cada emoji presente (contagem > 0) com o numeral ao lado, destaque `primary` no do
     /// próprio requisitante.
     private var summaryRow: some View {
         HStack(spacing: MDSpacing.s8) {
-            ForEach(reactions.filter { $0.count > 0 }, id: \.kind) { entry in
+            ForEach(Self.visibleSummaryEntries(reactions), id: \.kind) { entry in
                 HStack(spacing: MDSpacing.s4) {
                     Text(entry.kind.glyph)
                         .mdTypography(.bodyLarge)

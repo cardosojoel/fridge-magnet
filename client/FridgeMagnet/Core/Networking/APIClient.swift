@@ -620,6 +620,11 @@ actor APIClient {
     /// (fixtures codificadas por este mesmo encoder) mas falha contra o servidor real —
     /// exatamente o furo que derrubou a lista de membros e o feed no primeiro login real
     /// (2026-08-17).
+    ///
+    /// A chave `fridgeMagnetLenientEnums` do decodificador liga a leitura tolerante dos enums
+    /// do contrato (A18): valor novo do servidor vira `.unknown` em vez de derrubar a resposta
+    /// inteira. Só este decodificador de respostas a liga. O `encoder` não tem equivalente:
+    /// `.unknown` nunca é enviado.
     private static let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -629,6 +634,7 @@ actor APIClient {
     private static let decoder: JSONDecoder = {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
+        decoder.userInfo[.fridgeMagnetLenientEnums] = true
         return decoder
     }()
 
