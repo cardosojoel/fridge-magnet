@@ -67,6 +67,9 @@ enum FMCopy {
     /// Orientação complementar (linha "Onboarding — house-at-capacity error"), exibida
     /// junto da mensagem verbatim acima, nunca concatenada nela.
     static let onboardingHouseholdFullErrorDetail = "Peça pro admin remover alguém ou fale com quem te convidou."
+    /// Servidor recusou criar ou entrar em outra casa: a pessoa já pertence a uma (A5). A tela
+    /// mostra isto e reconfirma a sessão para levá-la de volta para essa casa.
+    static let onboardingAlreadyMemberError = "Você já pertence a uma casa."
 
     // MARK: - Household (plano 01-07)
 

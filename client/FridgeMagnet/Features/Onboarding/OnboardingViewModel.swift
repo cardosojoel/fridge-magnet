@@ -31,6 +31,9 @@ final class OnboardingViewModel {
 
     private(set) var isSubmitting = false
     private(set) var errorMessage: String?
+    /// Verdadeiro só depois de o servidor dizer que a pessoa já pertence a uma casa: a tela
+    /// reconfirma a sessão para levá-la de volta para essa casa.
+    private(set) var needsSessionRefresh = false
     /// Preenchido quando `POST /api/v1/households` responde com sucesso — `OnboardingView`
     /// observa isto para acionar `SessionStore.hydrate()` e sair do gate. Testável em
     /// isolamento sem SwiftUI (comportamento #5 do `<behavior>` da Task 1).
@@ -49,8 +52,9 @@ final class OnboardingViewModel {
     }
 
     /// Cria a casa contra o backend real. Falha preserva `houseName` (nunca limpo) e expõe a
-    /// cópia genérica de `FMCopy` — sem distinguir 400/409 nesta fatia, já que o único jeito
-    /// de chegar aqui é com sessão válida e sem casa (o gate de `RootView` garante isso).
+    /// cópia genérica de `FMCopy`. A única falha tipada é `alreadyMember` (a pessoa já tem
+    /// casa, por exemplo porque o gate apareceu por falha de rede): ela mostra a mensagem
+    /// própria e pede a reconfirmação da sessão. O servidor é quem decide; o cliente só traduz.
     ///
     /// Gênero (D-04) é enviado como uma chamada separada e não-bloqueante depois da criação
     /// ter sucesso: é um campo opcional de perfil, não parte da criação da casa em si
@@ -61,12 +65,16 @@ final class OnboardingViewModel {
         guard canSubmitCreate else { return }
         isSubmitting = true
         errorMessage = nil
+        needsSessionRefresh = false
         do {
             let household = try await apiClient.createHousehold(name: houseName)
             createdHousehold = household
             if let gender {
                 try? await apiClient.updateProfile(gender: gender)
             }
+        } catch APIClientError.apiError(.alreadyMember) {
+            errorMessage = FMCopy.onboardingAlreadyMemberError
+            needsSessionRefresh = true
         } catch {
             errorMessage = FMCopy.onboardingCreateGenericError
         }

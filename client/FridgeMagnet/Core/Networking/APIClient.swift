@@ -116,7 +116,7 @@ actor APIClient {
         let body = try Self.encoder.encode(CreateHouseholdRequest(name: name))
         let (data, response) = try await send(path: "api/v1/households", method: "POST", body: body, requiresAuth: true)
         guard response.statusCode == 201 else {
-            throw APIClientError.http(status: response.statusCode)
+            throw Self.typedError(from: data, fallbackStatus: response.statusCode)
         }
         return try Self.decode(HouseholdDTO.self, from: data)
     }

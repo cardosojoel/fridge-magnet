@@ -134,7 +134,9 @@ struct OnboardingView: View {
     private func submit() {
         Task {
             await viewModel.submitCreate()
-            if viewModel.createdHousehold != nil {
+            // Quem já tem casa (o gate pode ter aparecido por falha de rede) volta para ela em
+            // vez de ficar preso na mensagem: o servidor já recusou a segunda casa.
+            if viewModel.createdHousehold != nil || viewModel.needsSessionRefresh {
                 await sessionStore.hydrate()
             }
         }
