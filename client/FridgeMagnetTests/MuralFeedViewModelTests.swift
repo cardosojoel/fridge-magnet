@@ -481,6 +481,13 @@ private final class MuralFeedFakeNotificationCenter: LocalNotificationScheduling
     func clearDelivered() {}
 }
 
+/// Marca, do lado do teste, que uma tarefa terminou — para esperar com prazo sem travar a
+/// suíte quando ela não termina.
+@MainActor
+private final class MuralFeedCompletionFlag {
+    var isDone = false
+}
+
 @MainActor
 final class MuralFeedViewModelTests: XCTestCase {
     private func url() -> URL { URL(string: "http://test.local")! }
@@ -1475,6 +1482,56 @@ final class MuralFeedViewModelTests: XCTestCase {
 
         let asked = await transport.activeRemindersRequestedIDs
         XCTAssertTrue(asked.isEmpty, "sem lembrete pendente não há consulta")
+    }
+
+    /// A poda corre fora do retorno de `load()`: com a consulta do conjunto vivo presa no
+    /// servidor, a carga já volta com o feed carregado (o indicador do puxar para atualizar
+    /// não espera a consulta extra). Espera com prazo: se `load()` passar a aguardar a
+    /// poda, o teste falha em vez de travar a suíte.
+    func testLoadReturnsWhileTheLiveSetLookupIsStillInFlight() async {
+        let goneID = UUID()
+        let identifier = RecadoReminderScheduler.requestIdentifier(for: goneID)
+        let transport = MuralFeedStubTransport(firstPage: .page(RecadoFeedPage(items: [makeRecado(sequence: 1)], nextCursor: nil)))
+        await transport.setActiveRemindersOutcome(.success([]))
+        await transport.holdActiveReminders()
+        let (sut, center) = makeReminderTestPair(transport: transport)
+        center.pendingRequests = [pendingReminder(for: goneID)]
+
+        let loadFinished = MuralFeedCompletionFlag()
+        let load = Task {
+            await sut.load()
+            loadFinished.isDone = true
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while ContinuousClock.now < deadline {
+            let lookupWaiting = await transport.isActiveRemindersWaiting
+            if loadFinished.isDone, lookupWaiting { break }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        guard loadFinished.isDone else {
+            await transport.releaseActiveReminders()
+            await load.value
+            await sut.pruneTask?.value
+            return XCTFail("load() só voltou depois da resposta da poda — a carga passou a esperar a consulta extra")
+        }
+        guard await transport.isActiveRemindersWaiting else {
+            await transport.releaseActiveReminders()
+            await sut.pruneTask?.value
+            return XCTFail("a consulta do conjunto vivo nunca saiu depois da carga")
+        }
+
+        guard case .loaded = sut.state else {
+            await transport.releaseActiveReminders()
+            await sut.pruneTask?.value
+            return XCTFail("a carga volta com o feed carregado enquanto a poda espera")
+        }
+        XCTAssertTrue(center.removedIdentifiers.isEmpty, "com a consulta presa, nada foi podado ainda")
+
+        await transport.releaseActiveReminders()
+        await sut.pruneTask?.value
+
+        XCTAssertEqual(center.removedIdentifiers, [identifier], "liberada a consulta, a poda remove o lembrete do recado que sumiu")
+        XCTAssertTrue(center.pendingRequests.isEmpty)
     }
 
     /// A entrada da volta do app para a frente (`MuralFeedView`, `scenePhase` → `.active`):
