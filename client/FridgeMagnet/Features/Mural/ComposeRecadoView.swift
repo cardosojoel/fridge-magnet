@@ -53,13 +53,12 @@ struct ComposeRecadoView: View {
         }
     }
 
-    /// Chamado com o `RecadoDTO` criado/atualizado depois de um `submit()` bem-sucedido —
-    /// quem apresenta a folha decide o que fazer (inserir no topo do feed, recarregar). A
-    /// folha só se fecha sozinha quando `submit()` não deixou nenhum `errorMessage` — uma
-    /// falha parcial de envio de foto mantém a folha aberta, com a miniatura afetada e a
-    /// retentativa visíveis (D-01: a publicação já aconteceu com as fotos que deram certo,
-    /// mas a pessoa precisa continuar vendo o sinal de falha, não ser jogada de volta pro
-    /// feed como se nada tivesse acontecido).
+    /// Chamado uma vez, com o `RecadoDTO`, quando o recado é criado ou salvo — quem apresenta
+    /// a tela decide o que fazer (inserir no topo do feed, recarregar). Reenviar fotos depois
+    /// não o chama de novo, para o feed não ganhar o mesmo cartão duas vezes. A tela fecha só
+    /// quando o view model chama `closeCompose` (resultado `.published`); uma falha parcial
+    /// de envio de foto mantém a tela aberta, com a foto afetada e a retentativa visíveis
+    /// (D-01, A12, A13).
     let onSuccess: (RecadoDTO) -> Void
 
     init(
@@ -93,9 +92,13 @@ struct ComposeRecadoView: View {
                     // campo cresce com o texto e quem rola é a tela (D-13; a remoção do antigo
                     // teto de ~10 linhas é a Supersessão item 3, a causa literal do "muito
                     // travada" do dogfooding).
+                    // Depois de publicar, o texto e as opções travam: o botão passa a só
+                    // enviar fotos, e uma mudança aqui se perderia em silêncio (A13).
                     MDTextField(text: $viewModel.text, placeholder: FMCopy.muralComposeTextPlaceholder, axis: .vertical)
+                        .disabled(viewModel.isRecadoPublished)
 
                     optionRows
+                        .disabled(viewModel.isRecadoPublished)
 
                     if let errorMessage = viewModel.errorMessage {
                         Text(errorMessage)
@@ -175,10 +178,10 @@ struct ComposeRecadoView: View {
 
     /// A regra de habilitação é **exatamente** `viewModel.canSubmit`, sem nenhuma condição
     /// extra escrita aqui (T-02-77). Enquanto o envio está em voo, esta posição vira um
-    /// indicador de progresso inline. A tela só se fecha sozinha quando `submit()` não deixou
-    /// nenhum `errorMessage` — uma falha parcial de envio de foto mantém a tela aberta, com
-    /// as fotos falhadas e sua retentativa visíveis (D-01), mesmo comportamento da versão em
-    /// folha.
+    /// indicador de progresso inline. A tela só fecha quando o view model pede
+    /// (`closeCompose`, resultado `.published`); bloqueio pela dica de lembrete e falha de
+    /// foto mantêm a tela aberta (A12, A13), com as fotos falhadas e sua retentativa
+    /// visíveis (D-01).
     @ViewBuilder
     private var submitButton: some View {
         if viewModel.isSubmitting {
@@ -186,12 +189,8 @@ struct ComposeRecadoView: View {
         } else {
             Button {
                 Task {
-                    await viewModel.submit { recado in
-                        onSuccess(recado)
-                    }
-                    if viewModel.errorMessage == nil {
-                        dismiss()
-                    }
+                    // Quem decide fechar é o view model (A12): só quando tudo foi publicado.
+                    await viewModel.submit(onSuccess: { recado in onSuccess(recado) }, closeCompose: { dismiss() })
                 }
             } label: {
                 Text(ctaLabel)
@@ -334,7 +333,9 @@ struct ComposeRecadoView: View {
                     }
                 }
 
-            removeStagedPhotoButton(photo)
+            if viewModel.canRemovePhoto(id: photo.id) {
+                removeStagedPhotoButton(photo)
+            }
         }
     }
 
@@ -398,9 +399,9 @@ struct ComposeRecadoView: View {
         }
     }
 
-    /// Remover uma foto ainda não publicada é uma edição desfazível, nunca a remoção de dado
-    /// real (§Color, "não destrutivo"): botão de ícone tonal no canto superior direito de
-    /// cada página do carrossel, com a área tocável mínima do pacote.
+    /// Só aparece quando `canRemovePhoto(id:)` deixa (A13): foto que já está no recado não
+    /// sai pela tela. Botão de ícone tonal no canto superior direito de cada página do
+    /// carrossel, com a área tocável mínima do pacote.
     private func removeStagedPhotoButton(_ photo: ComposeRecadoViewModel.StagedPhoto) -> some View {
         MDIconButton(
             systemImage: "xmark",
@@ -513,10 +514,7 @@ struct ComposeRecadoView: View {
     }
 
     private var ctaLabel: String {
-        switch viewModel.mode {
-        case .new: FMCopy.muralComposeSubmitCTANew
-        case .editing: FMCopy.muralComposeSubmitCTAEditing
-        }
+        viewModel.submitLabel
     }
 }
 
