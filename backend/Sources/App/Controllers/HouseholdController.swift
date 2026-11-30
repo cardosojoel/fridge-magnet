@@ -166,17 +166,8 @@ struct HouseholdController: RouteCollection {
         guard try await Self.lockHouseholdRow(householdID: context.householdID, on: sql) != nil else {
             throw Abort(.internalServerError)
         }
-        let stillAdmin = try await HouseholdMember.query(on: req.scopedDB)
-            .filter(\.$household.$id == context.householdID)
-            .filter(\.$user.$id == userID)
-            .filter(\.$role == MemberRole.admin.rawValue)
-            .first()
-        guard stillAdmin != nil else {
-            return try Self.errorResponse(
-                code: .forbidden,
-                message: "Você não tem permissão para esta ação.",
-                status: .forbidden
-            )
+        guard try await Self.requesterIsStillAdmin(householdID: context.householdID, userID: userID, on: req.scopedDB) else {
+            return try Self.notAllowedResponse()
         }
 
         let expiresAt = Date().addingTimeInterval(Self.inviteLifetime)
@@ -240,6 +231,8 @@ struct HouseholdController: RouteCollection {
         guard let context = req.householdContext else {
             throw Abort(.forbidden)
         }
+        let requester = try req.auth.require(User.self)
+        let requesterID = try requester.requireID()
         guard let sql = req.scopedDB as? SQLDatabase else {
             fatalError("HouseholdController.revokeInvites exige um SQLDatabase (FluentSQL escape hatch)")
         }
@@ -250,6 +243,9 @@ struct HouseholdController: RouteCollection {
         // e um `join` em andamento ainda grava depois.
         guard try await Self.lockHouseholdRow(householdID: context.householdID, on: sql) != nil else {
             throw Abort(.internalServerError)
+        }
+        guard try await Self.requesterIsStillAdmin(householdID: context.householdID, userID: requesterID, on: req.scopedDB) else {
+            return try Self.notAllowedResponse()
         }
         try await Self.revokeLiveInvites(householdID: context.householdID, on: req.scopedDB)
         return Response(status: .noContent)
@@ -484,6 +480,9 @@ struct HouseholdController: RouteCollection {
         guard try await Self.lockHouseholdRow(householdID: context.householdID, on: sql) != nil else {
             throw Abort(.internalServerError)
         }
+        guard try await Self.requesterIsStillAdmin(householdID: context.householdID, userID: requesterID, on: req.scopedDB) else {
+            return try Self.notAllowedResponse()
+        }
 
         let isDemotingTheOnlyAdmin = member.role == MemberRole.admin.rawValue && body.role != .admin
         if isDemotingTheOnlyAdmin {
@@ -564,6 +563,9 @@ struct HouseholdController: RouteCollection {
         // corrida simétrica de duas remoções/saídas concorrentes (T-10-01).
         guard try await Self.lockHouseholdRow(householdID: context.householdID, on: sql) != nil else {
             throw Abort(.internalServerError)
+        }
+        guard try await Self.requesterIsStillAdmin(householdID: context.householdID, userID: requesterID, on: req.scopedDB) else {
+            return try Self.notAllowedResponse()
         }
 
         let wouldOrphanHousehold = try await Self.wouldLeaveHouseholdWithoutAdmin(
@@ -722,6 +724,29 @@ struct HouseholdController: RouteCollection {
         }
         try await household.delete(on: req.scopedDB)
         return Response(status: .noContent)
+    }
+
+    /// Quem pede ainda é admin desta casa? `RequireRoleMiddleware` leu o papel antes da trava;
+    /// se outro admin o removeu ou rebaixou enquanto o pedido esperava, essa leitura já não vale.
+    /// Por isso as rotas admin-only que gravam sob a trava (`createInvite`, `revokeInvites`,
+    /// `updateMemberRole`, `removeMember`) chamam esta função logo depois de
+    /// `lockHouseholdRow`: comando novo, retrato novo em READ COMMITTED, sob a RLS.
+    private static func requesterIsStillAdmin(
+        householdID: UUID,
+        userID: UUID,
+        on database: any Database
+    ) async throws -> Bool {
+        try await HouseholdMember.query(on: database)
+            .filter(\.$household.$id == householdID)
+            .filter(\.$user.$id == userID)
+            .filter(\.$role == MemberRole.admin.rawValue)
+            .first() != nil
+    }
+
+    /// O 403 de quem perdeu o papel de admin no meio do pedido: a mesma resposta de
+    /// `RequireRoleMiddleware`.
+    private static func notAllowedResponse() throws -> Response {
+        try Self.errorResponse(code: .forbidden, message: "Você não tem permissão para esta ação.", status: .forbidden)
     }
 
     /// O 403 de quem não pertence mais a esta casa: a mesma resposta de

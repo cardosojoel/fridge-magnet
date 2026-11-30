@@ -834,6 +834,130 @@ final class InviteTests: XCTestCase {
         }
     }
 
+    // MARK: Papel de quem pede relido sob a trava (revogar, trocar papel, remover)
+
+    /// O coadmin pede para revogar os convites, passa pelo middleware como admin e para na
+    /// trava; enquanto espera, é rebaixado. Já com a trava, o papel é relido: 403, e o código
+    /// do admin continua vivo.
+    func testRevokeInvitesWaitingOnTheHouseholdLockRereadsTheRequesterRole() async throws {
+        try await TestSupport.withApp { app in
+            let admin = try await Self.makeUserAndToken(app: app, displayName: "Admin")
+            let household = try await Self.postHousehold(app: app, bearer: admin.token)
+            let invite = try await Self.postInvite(app: app, bearer: admin.token)
+            let code = try XCTUnwrap(invite.dto?.code)
+            let coAdmin = try await Self.makeCoAdmin(app: app, adminToken: admin.token, code: code, displayName: "Coadmin")
+            let householdID = household.id
+            let coAdminID = coAdmin.id
+            let coAdminToken = coAdmin.token
+
+            let revoked = try await TestSupport.whileHoldingHouseholdLock(
+                app: app,
+                householdID: householdID,
+                blockedRequest: { try await Self.deleteInvites(app: app, bearer: coAdminToken) },
+                beforeReleasing: { sql in
+                    try await Self.demoteToAdulto(userID: coAdminID, householdID: householdID, on: sql)
+                }
+            )
+
+            XCTAssertEqual(revoked, .forbidden, "rebaixado enquanto esperava a trava não revoga nada")
+            let live = try await Self.getInvites(app: app, bearer: admin.token)
+            XCTAssertEqual(live.dtos?.map(\.code), [code], "o código do admin continua valendo")
+        }
+    }
+
+    /// O coadmin pede para promover a Bia, para na trava e, enquanto espera, é removido da
+    /// casa. Já com a trava, o papel de quem pede é relido: 403, e a Bia continua adulta.
+    func testUpdateMemberRoleWaitingOnTheHouseholdLockRereadsTheRequesterRole() async throws {
+        try await TestSupport.withApp { app in
+            let admin = try await Self.makeUserAndToken(app: app, displayName: "Admin")
+            let household = try await Self.postHousehold(app: app, bearer: admin.token)
+            let invite = try await Self.postInvite(app: app, bearer: admin.token)
+            let code = try XCTUnwrap(invite.dto?.code)
+            let coAdmin = try await Self.makeCoAdmin(app: app, adminToken: admin.token, code: code, displayName: "Coadmin")
+            let bia = try await Self.makeUserAndToken(app: app, displayName: "Bia")
+            let joined = try await Self.postJoin(app: app, bearer: bia.token, code: code)
+            XCTAssertEqual(joined.status, .ok)
+            let biaMemberID = try await Self.memberID(app: app, bearer: admin.token, displayName: "Bia")
+            let householdID = household.id
+            let coAdminID = coAdmin.id
+            let coAdminToken = coAdmin.token
+
+            let promoted = try await TestSupport.whileHoldingHouseholdLock(
+                app: app,
+                householdID: householdID,
+                blockedRequest: { try await Self.promoteToAdmin(app: app, bearer: coAdminToken, memberID: biaMemberID) },
+                beforeReleasing: { sql in
+                    try await sql.raw("""
+                        DELETE FROM household_members
+                        WHERE household_id = \(bind: householdID) AND user_id = \(bind: coAdminID)
+                        """).run()
+                }
+            )
+
+            XCTAssertEqual(promoted, .forbidden, "removido enquanto esperava a trava não troca papel de ninguém")
+            let biaRole = try await Self.memberRole(app: app, bearer: admin.token, displayName: "Bia")
+            XCTAssertEqual(biaRole, .adulto)
+        }
+    }
+
+    /// O coadmin pede para remover a Bia, para na trava e, enquanto espera, é rebaixado. Já com
+    /// a trava, o papel é relido: 403, a Bia continua na casa e o código não é revogado.
+    func testRemoveMemberWaitingOnTheHouseholdLockRereadsTheRequesterRole() async throws {
+        try await TestSupport.withApp { app in
+            let admin = try await Self.makeUserAndToken(app: app, displayName: "Admin")
+            let household = try await Self.postHousehold(app: app, bearer: admin.token)
+            let invite = try await Self.postInvite(app: app, bearer: admin.token)
+            let code = try XCTUnwrap(invite.dto?.code)
+            let coAdmin = try await Self.makeCoAdmin(app: app, adminToken: admin.token, code: code, displayName: "Coadmin")
+            let bia = try await Self.makeUserAndToken(app: app, displayName: "Bia")
+            let joined = try await Self.postJoin(app: app, bearer: bia.token, code: code)
+            XCTAssertEqual(joined.status, .ok)
+            let biaMemberID = try await Self.memberID(app: app, bearer: admin.token, displayName: "Bia")
+            let householdID = household.id
+            let coAdminID = coAdmin.id
+            let coAdminToken = coAdmin.token
+
+            let removed = try await TestSupport.whileHoldingHouseholdLock(
+                app: app,
+                householdID: householdID,
+                blockedRequest: { try await Self.deleteMember(app: app, bearer: coAdminToken, memberID: biaMemberID) },
+                beforeReleasing: { sql in
+                    try await Self.demoteToAdulto(userID: coAdminID, householdID: householdID, on: sql)
+                }
+            )
+
+            XCTAssertEqual(removed.status, .forbidden, "rebaixado enquanto esperava a trava não remove ninguém")
+            XCTAssertEqual(removed.error?.code, .forbidden)
+            let count = try await Self.memberCount(app: app, bearer: admin.token)
+            XCTAssertEqual(count, 3, "a Bia continua na casa")
+            let live = try await Self.getInvites(app: app, bearer: admin.token)
+            XCTAssertEqual(live.dtos?.map(\.code), [code], "a remoção recusada não revoga o código")
+        }
+    }
+
+    /// UPDATE direto pela conexão de teste do papel de runtime, já com o contexto da casa
+    /// aplicado por `whileHoldingHouseholdLock`.
+    private static func demoteToAdulto(userID: UUID, householdID: UUID, on sql: any SQLDatabase) async throws {
+        try await sql.raw("""
+            UPDATE household_members SET role = 'adulto'
+            WHERE household_id = \(bind: householdID) AND user_id = \(bind: userID)
+            """).run()
+    }
+
+    private static func memberRole(app: Application, bearer: String, displayName: String) async throws -> MemberRole? {
+        var captured: [MemberDTO]?
+        try await app.testable().test(
+            .GET, "/api/v1/households/current/members",
+            beforeRequest: { (req: inout XCTHTTPRequest) async throws in
+                req.headers.bearerAuthorization = BearerAuthorization(token: bearer)
+            },
+            afterResponse: { (res: XCTHTTPResponse) async throws in
+                captured = try res.content.decode([MemberDTO].self)
+            }
+        )
+        return captured?.first { $0.displayName == displayName }?.role
+    }
+
     // MARK: InviteCodeGenerator — alfabeto sem ambiguidade (unit, sem Application)
 
     func testInviteCodeGeneratorNeverProducesAmbiguousCharactersAndRarelyRepeats() {
