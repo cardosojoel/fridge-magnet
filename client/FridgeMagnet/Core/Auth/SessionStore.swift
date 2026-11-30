@@ -12,6 +12,10 @@ final class SessionStore {
     private(set) var state: FMAppState = .loading
     private(set) var currentUser: UserDTO?
     private(set) var household: HouseholdDTO?
+    /// Muda a cada login e a cada fim de sessão. Uma resposta que estava a caminho só vale se
+    /// a sessão ainda for a mesma de quando a chamada saiu: a de quem já saiu da conta, ou de
+    /// uma conta anterior, é descartada.
+    private var sessionGeneration = 0
 
     private let apiClient: APIClient
     private let notificationClearer: any AccountNotificationClearing
@@ -60,6 +64,7 @@ final class SessionStore {
             displayName: displayName,
             gender: gender
         )
+        sessionGeneration += 1
         devicePush?.resumeAfterSignIn()
         currentUser = response.user
         await resolveHouseholdState(fallbackHadHousehold: response.household != nil)
@@ -96,6 +101,7 @@ final class SessionStore {
     }
 
     private func markSignedOut() {
+        sessionGeneration += 1
         currentUser = nil
         household = nil
         state = .signedOut
@@ -111,8 +117,12 @@ final class SessionStore {
     }
 
     private func resolveHouseholdState(fallbackHadHousehold: Bool) async {
+        let generation = sessionGeneration
         do {
-            if let household = try await apiClient.currentHousehold() {
+            let current = try await apiClient.currentHousehold()
+            // A pessoa saiu (ou saiu e entrou com outra conta) enquanto a resposta vinha.
+            guard generation == sessionGeneration else { return }
+            if let household = current {
                 self.household = household
                 state = .inHousehold
             } else {
@@ -130,6 +140,7 @@ final class SessionStore {
         } catch {
             // Falha de rede transitória ao reconfirmar (não é sessão encerrada): cai para o
             // que o login acabou de informar, sem travar em `.loading` para sempre.
+            guard generation == sessionGeneration else { return }
             state = fallbackHadHousehold ? .inHousehold : .needsHousehold
         }
     }
