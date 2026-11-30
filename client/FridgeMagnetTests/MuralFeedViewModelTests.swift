@@ -107,8 +107,60 @@ private actor MuralFeedStubTransport: APIClientTransport {
         unarchiveOutcome = outcome
     }
 
+    /// Resposta simulada de `POST api/v1/recados/reminders/active` (A10). Padrão FALHA de
+    /// propósito: um teste que não programa a rota nunca poda nada — e, como alguns testes
+    /// usam o centro de notificações real, uma falha nunca remove lembrete real do aparelho
+    /// de quem roda a suíte.
+    enum ActiveRemindersOutcome {
+        case success([UUID])
+        case failure(status: Int)
+    }
+    private var activeRemindersOutcome: ActiveRemindersOutcome = .failure(status: 500)
+    /// Um elemento por chamada, na ordem — os ids que o corpo daquela chamada pediu.
+    private(set) var activeRemindersRequestedIDs: [[UUID]] = []
+    /// Trava opcional da resposta da consulta (teste de troca de conta no meio da consulta).
+    private var holdsActiveReminders = false
+    private var activeRemindersContinuation: CheckedContinuation<Void, Never>?
+    private(set) var isActiveRemindersWaiting = false
+
+    func setActiveRemindersOutcome(_ outcome: ActiveRemindersOutcome) {
+        activeRemindersOutcome = outcome
+    }
+
+    func holdActiveReminders() {
+        holdsActiveReminders = true
+    }
+
+    func releaseActiveReminders() {
+        holdsActiveReminders = false
+        activeRemindersContinuation?.resume()
+        activeRemindersContinuation = nil
+    }
+
+    private func encodeActiveReminders(request: URLRequest, url: URL) async throws -> (Data, HTTPURLResponse) {
+        if let body = request.httpBody, let decoded = try? JSONDecoder().decode(ActiveReminderLookupRequest.self, from: body) {
+            activeRemindersRequestedIDs.append(decoded.recadoIDs)
+        }
+        if holdsActiveReminders {
+            isActiveRemindersWaiting = true
+            await withCheckedContinuation { continuation in
+                activeRemindersContinuation = continuation
+            }
+        }
+        switch activeRemindersOutcome {
+        case .success(let ids):
+            let data = try ServerWire.encoder.encode(ActiveReminderLookupResponse(activeRecadoIDs: ids))
+            return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        case .failure(let status):
+            return (Data(), HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)
+        }
+    }
+
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let url = request.url!
+        if url.path.hasSuffix("/reminders/active") {
+            return try await encodeActiveReminders(request: request, url: url)
+        }
         if url.path.hasSuffix("/photos/urls") {
             return try encodePhotoURLs(request: request, url: url)
         }
@@ -216,6 +268,13 @@ private actor MuralFeedGatedTransport: APIClientTransport {
     }
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        // A10: a poda pelo conjunto vivo roda depois de toda carga e, nestes testes, sobre o
+        // centro de notificações REAL (agendador padrão). Responde falha na hora, sem contar
+        // como chamada do feed e sem travar — senão um lembrete de recado pendente no Mac de
+        // quem roda a suíte viraria a "segunda chamada do feed" e o teste travaria só ali.
+        if request.url!.path.hasSuffix("/reminders/active") {
+            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 500, httpVersion: nil, headerFields: nil)!)
+        }
         callCount += 1
         await waitUntilReleased()
         let data = try ServerWire.encoder.encode(page)
@@ -356,6 +415,13 @@ private actor MuralFeedArchiveGatedTransport: APIClientTransport {
     }
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        // A10: a poda pelo conjunto vivo roda depois de toda carga e, nestes testes, sobre o
+        // centro de notificações REAL (agendador padrão). Responde falha na hora, sem contar
+        // como chamada do feed e sem travar — senão um lembrete de recado pendente no Mac de
+        // quem roda a suíte viraria a "segunda chamada do feed" e o teste travaria só ali.
+        if request.url!.path.hasSuffix("/reminders/active") {
+            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 500, httpVersion: nil, headerFields: nil)!)
+        }
         let url = request.url!
         if url.path.hasSuffix("/archive") {
             let data = try ServerWire.encoder.encode(archiveResponse)
@@ -1335,5 +1401,139 @@ final class MuralFeedViewModelTests: XCTestCase {
 
         XCTAssertTrue(center.removedIdentifiers.contains(identifier), "arquivar remove o lembrete pendente deste aparelho")
         XCTAssertTrue(center.pendingRequests.isEmpty)
+    }
+
+    // MARK: Poda pelo conjunto vivo (A10)
+
+    /// Pendente com gatilho de calendário daqui a `seconds` — o lembrete que este aparelho
+    /// agendou ao ver o recado num lote anterior.
+    private func pendingReminder(for recadoID: UUID, firesIn seconds: TimeInterval = 86_400) -> UNNotificationRequest {
+        let components = Calendar.current.dateComponents(
+            [.year, .month, .day, .hour, .minute, .second], from: Date().addingTimeInterval(seconds)
+        )
+        return UNNotificationRequest(
+            identifier: RecadoReminderScheduler.requestIdentifier(for: recadoID),
+            content: UNMutableNotificationContent(),
+            trigger: UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+        )
+    }
+
+    func testLoadCancelsPendingReminderOfRecadoTheServerNoLongerReportsAndKeepsTheRest() async {
+        let goneID = UUID()      // apagado ou arquivado em outro aparelho
+        let offPageID = UUID()   // vivo, só não veio nesta página
+        let inBatch = makeRecado(sequence: 2, eventAt: Date().addingTimeInterval(86_400), remindOffsetSeconds: 900)
+        let transport = MuralFeedStubTransport(firstPage: .page(RecadoFeedPage(items: [inBatch], nextCursor: nil)))
+        await transport.setActiveRemindersOutcome(.success([offPageID, inBatch.id]))
+        let (sut, center) = makeReminderTestPair(transport: transport)
+        center.pendingRequests = [pendingReminder(for: goneID), pendingReminder(for: offPageID)]
+
+        await sut.load()
+        await sut.pruneTask?.value
+
+        XCTAssertEqual(
+            center.removedIdentifiers, [RecadoReminderScheduler.requestIdentifier(for: goneID)],
+            "só sai o lembrete do recado que o servidor não reconhece mais"
+        )
+        XCTAssertEqual(
+            Set(center.pendingRequests.map(\.identifier)),
+            Set([offPageID, inBatch.id].map(RecadoReminderScheduler.requestIdentifier(for:))),
+            "o recado que só não veio nesta página continua com lembrete"
+        )
+        let asked = await transport.activeRemindersRequestedIDs
+        XCTAssertEqual(asked.count, 1, "uma consulta por carga")
+        XCTAssertEqual(Set(asked.first ?? []), Set([goneID, offPageID, inBatch.id]))
+    }
+
+    func testLoadKeepsEveryPendingReminderWhenTheLiveSetLookupFails() async {
+        let goneID = UUID()
+        let offPageID = UUID()
+        let transport = MuralFeedStubTransport(firstPage: .page(RecadoFeedPage(items: [], nextCursor: nil)))
+        // Sem programar a rota: o transporte responde 500.
+        let (sut, center) = makeReminderTestPair(transport: transport)
+        center.pendingRequests = [pendingReminder(for: goneID), pendingReminder(for: offPageID)]
+
+        await sut.load()
+        await sut.pruneTask?.value
+
+        XCTAssertTrue(center.removedIdentifiers.isEmpty, "falha na consulta nunca apaga lembrete")
+        XCTAssertEqual(
+            Set(center.pendingRequests.map(\.identifier)),
+            Set([goneID, offPageID].map(RecadoReminderScheduler.requestIdentifier(for:)))
+        )
+        let asked = await transport.activeRemindersRequestedIDs
+        XCTAssertEqual(asked.count, 1, "a consulta saiu e falhou — não foi só pulada")
+        guard case .loaded = sut.state else { return XCTFail("a falha da poda não põe o feed em erro") }
+    }
+
+    func testLoadWithoutPendingRemindersMakesNoLiveSetLookup() async {
+        let transport = MuralFeedStubTransport(firstPage: .page(RecadoFeedPage(items: [makeRecado(sequence: 1)], nextCursor: nil)))
+        await transport.setActiveRemindersOutcome(.success([]))
+        let (sut, _) = makeReminderTestPair(transport: transport)
+
+        await sut.load()
+        await sut.pruneTask?.value
+
+        let asked = await transport.activeRemindersRequestedIDs
+        XCTAssertTrue(asked.isEmpty, "sem lembrete pendente não há consulta")
+    }
+
+    /// A entrada da volta do app para a frente (`MuralFeedView`, `scenePhase` → `.active`):
+    /// só a poda, sem carga do feed.
+    func testPruneOnItsOwnRemovesGoneReminderWithoutTouchingTheFeed() async {
+        let goneID = UUID()
+        let liveID = UUID()
+        let transport = MuralFeedStubTransport(firstPage: .page(RecadoFeedPage(items: [], nextCursor: nil)))
+        await transport.setActiveRemindersOutcome(.success([liveID]))
+        let (sut, center) = makeReminderTestPair(transport: transport)
+        center.pendingRequests = [pendingReminder(for: goneID), pendingReminder(for: liveID)]
+
+        await sut.pruneOrphanReminders()
+
+        XCTAssertEqual(center.removedIdentifiers, [RecadoReminderScheduler.requestIdentifier(for: goneID)])
+        XCTAssertEqual(
+            center.pendingRequests.map(\.identifier), [RecadoReminderScheduler.requestIdentifier(for: liveID)],
+            "o recado vivo continua com lembrete"
+        )
+        let feedCalls = await transport.callCount
+        XCTAssertEqual(feedCalls, 0, "a poda da volta ao app não recarrega o feed")
+        let asked = await transport.activeRemindersRequestedIDs
+        XCTAssertEqual(asked.count, 1)
+    }
+
+    /// A conta deixa de valer neste aparelho (sair, sessão vencida, fim da casa) enquanto a
+    /// consulta está a caminho, e a sessão seguinte volta a agendar o mesmo recado: a resposta
+    /// que chega depois é da sessão anterior e não poda nada.
+    func testPruneAnswerThatArrivesAfterTheAccountWasClearedRemovesNothing() async {
+        let recadoID = UUID()
+        let identifier = RecadoReminderScheduler.requestIdentifier(for: recadoID)
+        let transport = MuralFeedStubTransport(firstPage: .page(RecadoFeedPage(items: [], nextCursor: nil)))
+        await transport.setActiveRemindersOutcome(.success([]))
+        await transport.holdActiveReminders()
+        let (sut, center) = makeReminderTestPair(transport: transport)
+        center.pendingRequests = [pendingReminder(for: recadoID)]
+
+        let prune = Task { await sut.pruneOrphanReminders() }
+        var attempts = 0
+        while await !transport.isActiveRemindersWaiting, attempts < 10_000 {
+            await Task.yield()
+            attempts += 1
+        }
+        guard await transport.isActiveRemindersWaiting else {
+            await transport.releaseActiveReminders()
+            await prune.value
+            return XCTFail("a consulta nunca ficou em voo")
+        }
+
+        // Fim da conta (outra instância do agendador, como a da sessão) e, na sessão
+        // seguinte, o mesmo recado volta a ter lembrete pendente.
+        await RecadoReminderScheduler(center: center).clearAccountNotifications()
+        center.pendingRequests = [pendingReminder(for: recadoID)]
+        let removedBeforeAnswer = center.removedIdentifiers
+
+        await transport.releaseActiveReminders()
+        await prune.value
+
+        XCTAssertEqual(center.removedIdentifiers, removedBeforeAnswer, "a resposta da sessão anterior não remove nada")
+        XCTAssertEqual(center.pendingRequests.map(\.identifier), [identifier])
     }
 }

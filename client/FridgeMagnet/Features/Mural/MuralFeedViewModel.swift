@@ -72,6 +72,11 @@ final class MuralFeedViewModel {
     /// (plano 02-07), o que reconcilia de novo. Uma chamada extra "por garantia" na
     /// abertura do detalhe só churnaria a requisição pendente a cada folha aberta
     /// (`<planner_assumptions>` item 5 do plano 02-15).
+    ///
+    /// Além disso, a carga inicial e a volta do app para a frente podam pelo conjunto vivo
+    /// do servidor (`pruneOrphanReminders()`, A10). Essa poda é o ÚNICO caminho que retira
+    /// lembrete de recado ausente do lote: a reconciliação nunca toca em ausente, porque
+    /// ausente pode ser só "fora desta página".
     private let reminderScheduler: RecadoReminderScheduler
 
     init(apiClient: APIClient = APIClient(), reminderScheduler: RecadoReminderScheduler = RecadoReminderScheduler()) {
@@ -103,6 +108,10 @@ final class MuralFeedViewModel {
             // mesmo motivo da união acima — um recado fixado com lembrete não pode ficar
             // sem agendamento por estar no bloco.
             await reminderScheduler.reconcile(items + pinnedItems)
+            // Poda pelo conjunto vivo (A10) SEM segurar o retorno da carga: o indicador do
+            // puxar para atualizar não espera a consulta extra. A referência fica guardada
+            // para os testes aguardarem.
+            pruneTask = Task { [weak self] in await self?.pruneOrphanReminders() }
         } catch {
             state = .error(message: FMCopy.muralFeedLoadError, lastGood: previousGood)
         }
@@ -141,6 +150,34 @@ final class MuralFeedViewModel {
             // Falha silenciosa de propósito: a lista de recados continua visível, só falta
             // a imagem daquele carrossel.
         }
+    }
+
+    /// Poda em voo disparada pela última carga (A10). Existe para os testes aguardarem
+    /// (`await sut.pruneTask?.value`); a tela não lê, por isso fica fora da observação.
+    @ObservationIgnored private(set) var pruneTask: Task<Void, Never>?
+
+    /// Poda pelo conjunto vivo (A10): pergunta ao servidor quais dos lembretes pendentes
+    /// NESTE aparelho continuam valendo e retira só os que ele não devolveu — recado apagado,
+    /// arquivado ou que perdeu o lembrete em outro aparelho. Recado vivo fora desta página é
+    /// devolvido pelo servidor e fica (a reconciliação do lote continua sem tocar em ausente).
+    /// Qualquer falha da consulta não remove nada: na dúvida, o lembrete fica.
+    ///
+    /// Se a conta deixou de valer neste aparelho enquanto a consulta estava a caminho (saiu,
+    /// a sessão venceu ou a casa acabou), a resposta é descartada: ela é da sessão anterior,
+    /// e os lembretes de agora são da seguinte.
+    ///
+    /// Duas entradas: o fim de `load()` e a volta do app para a frente (`MuralFeedView`,
+    /// `scenePhase` → `.active`), que não recarrega o feed. Duas podas ao mesmo tempo são
+    /// inofensivas: cada uma só retira o que o servidor disse que não vale.
+    func pruneOrphanReminders() async {
+        let accountMark = RecadoReminderScheduler.accountClearCount
+        let pending = Array(
+            await reminderScheduler.pendingReminderRecadoIDs().prefix(ActiveReminderLookupRequest.maxRecadoIDs)
+        )
+        guard !pending.isEmpty else { return }
+        guard let active = try? await apiClient.activeReminderRecadoIDs(pending) else { return }
+        guard accountMark == RecadoReminderScheduler.accountClearCount else { return }
+        reminderScheduler.cancelReminders(recadoIDs: pending.filter { !active.contains($0) })
     }
 
     /// Rolagem infinita: acrescenta a próxima página ao fim da lista, sem remover os itens

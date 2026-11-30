@@ -121,8 +121,9 @@ extension RecadoReminderScheduler: AccountNotificationClearing {}
 /// **Sem estado próprio** (`<planner_assumptions>` item 2): todo o estado vive nas
 /// requisições pendentes do próprio sistema, que sobrevivem ao app fechado — cada
 /// consumidor pode construir a própria instância (mesmo padrão de `APIClient()` como
-/// valor padrão em todo view-model), sem singleton e sem injeção por ambiente. O único
-/// estado global é a porta de permissão acima, global exatamente porque tem de ser única.
+/// valor padrão em todo view-model), sem singleton e sem injeção por ambiente. Os únicos
+/// estados globais são a porta de permissão acima, global exatamente porque tem de ser única,
+/// e o contador de fins de conta (`accountClearCount`), pelo mesmo motivo.
 ///
 /// Nenhuma falha deste arquivo pode derrubar o app: agendar é uma operação que pode
 /// lançar, e o tratamento é registrar e seguir — mesma disciplina já escrita na Fase 1
@@ -367,9 +368,18 @@ final class RecadoReminderScheduler {
 
     // MARK: - Fim da conta neste aparelho
 
+    /// Quantas vezes a conta deixou de valer neste aparelho desde que o app abriu. Global, e
+    /// não da instância, porque quem limpa (a sessão) e quem poda (o feed) têm agendadores
+    /// próprios. A poda pelo conjunto vivo guarda o valor antes de perguntar ao servidor e
+    /// descarta a resposta se ele mudou no caminho: a resposta de uma sessão que já acabou não
+    /// retira lembrete da sessão seguinte.
+    private(set) static var accountClearCount = 0
+
     /// Tira todo lembrete de recado pendente (agendado ou adiado, mesmo identificador) e
     /// limpa as notificações já entregues. Nunca pede permissão.
     func clearAccountNotifications() async {
+        // Antes de qualquer espera: uma poda que esteja a caminho já enxerga o fim da conta.
+        Self.accountClearCount += 1
         let reminderIDs = await center.listPendingRequests()
             .map(\.identifier)
             .filter { Self.isReminderIdentifier($0) }

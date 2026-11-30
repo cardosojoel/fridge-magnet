@@ -344,6 +344,22 @@ actor APIClient {
         return try Self.decode(PhotoDownloadURLsResponse.self, from: data)
     }
 
+    /// `POST /api/v1/recados/reminders/active` (A10) — dos recados que têm lembrete pendente
+    /// neste aparelho, quais o servidor ainda reconhece com lembrete. Quem chama trata
+    /// qualquer falha (rede, status diferente de 200, corpo que não decodifica) como "não sei"
+    /// e não remove nada. Status diferente de 200 lança `.http(status:)`; corpo inválido,
+    /// `.decoding`.
+    func activeReminderRecadoIDs(_ recadoIDs: [UUID]) async throws -> Set<UUID> {
+        let body = try Self.encoder.encode(ActiveReminderLookupRequest(recadoIDs: recadoIDs))
+        let (data, response) = try await send(
+            path: "api/v1/recados/reminders/active", method: "POST", body: body, requiresAuth: true
+        )
+        guard response.statusCode == 200 else {
+            throw APIClientError.http(status: response.statusCode)
+        }
+        return Set(try Self.decode(ActiveReminderLookupResponse.self, from: data).activeRecadoIDs)
+    }
+
     /// `PUT /api/v1/recados/:recadoID/reactions` (plano 02-07, rota de definir do
     /// `RecadoController` do plano 02-03) — substitui a única reação ativa do requisitante
     /// (D-07b); PUT, não POST, porque a operação é a substituição idempotente da reação, e o
