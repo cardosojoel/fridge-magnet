@@ -276,6 +276,71 @@ enum TestSupport {
         }
     }
 
+    /// Segura a trava da linha da casa (o mesmo `SELECT ... FOR UPDATE` de
+    /// `lockHouseholdRow`) numa transação própria, pela conexão do papel de runtime com o
+    /// contexto da casa, dispara `blockedRequest` e espera em `pg_locks` até ele ficar parado
+    /// atrás desta transação. Ainda com a trava, roda `beforeReleasing` na mesma transação e
+    /// confirma; só então devolve o resultado do pedido. É o que fixa, sem depender de sorte,
+    /// a ordem "o pedido passou pela primeira leitura, a mudança foi confirmada enquanto ele
+    /// esperava a trava, e ele continuou depois".
+    static func whileHoldingHouseholdLock<R: Sendable>(
+        app: Application,
+        householdID: UUID,
+        blockedRequest: @escaping @Sendable () async throws -> R,
+        beforeReleasing: @escaping @Sendable (any SQLDatabase) async throws -> Void
+    ) async throws -> R {
+        try await whileBlockingRequest(
+            app: app,
+            householdID: householdID,
+            hold: { sql in
+                let locked = try await sql.raw("""
+                    SELECT id FROM households WHERE id = \(bind: householdID) FOR UPDATE
+                    """).first()
+                XCTAssertNotNil(locked, "a transação do teste precisa segurar a trava da casa")
+            },
+            blockedRequest: blockedRequest,
+            beforeReleasing: beforeReleasing
+        )
+    }
+
+    /// O mesmo molde de `whileHoldingHouseholdLock`, com o que a transação do teste segura
+    /// escolhido por quem chama: `hold` roda primeiro (por exemplo, um INSERT ainda não
+    /// confirmado que o pedido vai encontrar no índice único), depois o pedido é disparado e
+    /// o teste espera ele ficar parado atrás desta transação antes de `beforeReleasing` e do
+    /// COMMIT.
+    static func whileBlockingRequest<R: Sendable>(
+        app: Application,
+        householdID: UUID,
+        hold: @escaping @Sendable (any SQLDatabase) async throws -> Void,
+        blockedRequest: @escaping @Sendable () async throws -> R,
+        beforeReleasing: @escaping @Sendable (any SQLDatabase) async throws -> Void = { _ in }
+    ) async throws -> R {
+        let pending = try await withAppRoleConnection(app: app, householdID: householdID) { sql in
+            try await hold(sql)
+
+            let request = Task { try await blockedRequest() }
+            var waiting = false
+            for _ in 0..<1_000 {
+                let row = try await sql.raw("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM pg_catalog.pg_locks l
+                        WHERE NOT l.granted
+                          AND pg_catalog.pg_backend_pid() = ANY (pg_catalog.pg_blocking_pids(l.pid))
+                    ) AS waiting
+                    """).first()
+                if try row?.decode(column: "waiting", as: Bool.self) == true {
+                    waiting = true
+                    break
+                }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTAssertTrue(waiting, "o pedido precisa ficar parado atrás da transação do teste antes da mudança")
+            try await beforeReleasing(sql)
+            return request
+        }
+        return try await pending.value
+    }
+
     /// JWK público correspondente a `appleSigningKey`, no formato servido por
     /// `https://appleid.apple.com/auth/keys`.
     static func jwks() throws -> JWKS {

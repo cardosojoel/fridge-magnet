@@ -14,6 +14,12 @@ import Vapor
 /// existe. Toda outra rota deste controller já pressupõe uma casa e roda atrás de
 /// `HouseholdContextMiddleware`; as rotas admin-only (criar, listar e revogar convite; trocar
 /// papel e remover membro) rodam também atrás de `RequireRoleMiddleware([.admin])`.
+///
+/// Uma casa por pessoa (A5, decisão do Joel de 29/11/2026, item 1): `create` e `join` recusam
+/// quem já pertence a uma casa com o mesmo 409 `alreadyMember`. Na corrida em que as duas
+/// leituras ainda não enxergam a outra filiação (dois pedidos da mesma pessoa para casas
+/// diferentes, ou criar e entrar juntos), quem barra é o índice único de
+/// `AddOneHouseholdPerUser`, e a recusa dele vira o mesmo 409, fora da transação.
 struct HouseholdController: RouteCollection {
     /// Hard cap do nome da casa — 01-UI-SPEC.md, vale independentemente do que o cliente
     /// permita digitar.
@@ -68,43 +74,46 @@ struct HouseholdController: RouteCollection {
             )
         }
 
-        return try await req.db.transaction { transactionDB in
-            // Bootstrap: sem isso, a policy de household_members não encontraria a própria
-            // linha do usuário para o 409 abaixo — ver comentário em CreateHouseholdSchema.
-            try await HouseholdContextMiddleware.applyCurrentUserContext(userID: userID, on: transactionDB)
+        do {
+            return try await req.db.transaction { transactionDB in
+                // Bootstrap: sem isso, a policy de household_members não encontraria a própria
+                // linha do usuário para o 409 abaixo — ver comentário em CreateHouseholdSchema.
+                try await HouseholdContextMiddleware.applyCurrentUserContext(userID: userID, on: transactionDB)
 
-            let existingMembership = try await HouseholdContextMiddleware.membership(of: userID, on: transactionDB)
-            guard existingMembership == nil else {
-                return try Self.errorResponse(
-                    code: .alreadyMember,
-                    message: "Você já pertence a uma casa.",
-                    status: .conflict
+                let existingMembership = try await HouseholdContextMiddleware.membership(of: userID, on: transactionDB)
+                guard existingMembership == nil else {
+                    return try Self.alreadyMemberResponse()
+                }
+
+                // Gerado no servidor, aplicado como contexto ANTES do insert — é o que satisfaz
+                // a policy `household_isolation` (`id = app.current_household_id`) para a
+                // própria linha que estamos criando.
+                let householdID = UUID()
+                try await HouseholdContextMiddleware.applyCurrentHouseholdContext(
+                    householdID: householdID,
+                    on: transactionDB
                 )
+
+                let household = Household(id: householdID, name: trimmedName)
+                try await household.save(on: transactionDB)
+
+                // Papel do criador: sempre .admin, decidido aqui — nunca lido de
+                // CreateHouseholdRequest, que nem carrega esse campo (T-02-03).
+                let member = HouseholdMember(
+                    householdID: householdID,
+                    userID: userID,
+                    role: MemberRole.admin.rawValue
+                )
+                try await Self.saveMembership(member, on: transactionDB)
+
+                let dto = HouseholdDTO(id: householdID, name: trimmedName, memberCount: 1, myRole: .admin)
+                return try Self.jsonResponse(dto, status: .created)
             }
-
-            // Gerado no servidor, aplicado como contexto ANTES do insert — é o que satisfaz
-            // a policy `household_isolation` (`id = app.current_household_id`) para a
-            // própria linha que estamos criando.
-            let householdID = UUID()
-            try await HouseholdContextMiddleware.applyCurrentHouseholdContext(
-                householdID: householdID,
-                on: transactionDB
-            )
-
-            let household = Household(id: householdID, name: trimmedName)
-            try await household.save(on: transactionDB)
-
-            // Papel do criador: sempre .admin, decidido aqui — nunca lido de
-            // CreateHouseholdRequest, que nem carrega esse campo (T-02-03).
-            let member = HouseholdMember(
-                householdID: householdID,
-                userID: userID,
-                role: MemberRole.admin.rawValue
-            )
-            try await member.save(on: transactionDB)
-
-            let dto = HouseholdDTO(id: householdID, name: trimmedName, memberCount: 1, myRole: .admin)
-            return try Self.jsonResponse(dto, status: .created)
+        } catch is AlreadyInAHouseholdError {
+            // A5: o índice barrou a filiação (outro `create` ou um `join` da mesma pessoa ao
+            // mesmo tempo). Fora da transação de propósito: o ROLLBACK já levou a linha de
+            // `households` gravada acima quando o erro chegou aqui.
+            return try Self.alreadyMemberResponse()
         }
     }
 
@@ -277,114 +286,126 @@ struct HouseholdController: RouteCollection {
             return try Self.errorResponse(code: .inviteInvalid, message: "Código de convite inválido.", status: .notFound)
         }
 
-        return try await req.db.transaction { transactionDB in
-            guard let sql = transactionDB as? SQLDatabase else {
-                fatalError("HouseholdController.join exige um SQLDatabase (FluentSQL escape hatch)")
-            }
+        do {
+            return try await req.db.transaction { transactionDB in
+                guard let sql = transactionDB as? SQLDatabase else {
+                    fatalError("HouseholdController.join exige um SQLDatabase (FluentSQL escape hatch)")
+                }
 
-            // Bootstrap: sem isso, a policy de household_members não encontraria a própria
-            // linha do usuário para o caso "já é membro" abaixo — mesmo raciocínio do 409 de
-            // `create`.
-            try await HouseholdContextMiddleware.applyCurrentUserContext(userID: userID, on: transactionDB)
+                // Bootstrap: sem isso, a policy de household_members não encontraria a própria
+                // linha do usuário para o caso "já é membro" abaixo — mesmo raciocínio do 409 de
+                // `create`.
+                try await HouseholdContextMiddleware.applyCurrentUserContext(userID: userID, on: transactionDB)
 
-            // `resolve_invite` roda como o dono da tabela (SECURITY DEFINER) — funciona
-            // mesmo sem nenhum contexto de casa aplicado ainda. Devolve `nil` tanto para
-            // código inexistente quanto expirado/revogado.
-            guard let householdID = try await Self.resolveInviteHouseholdID(code: normalizedCode, on: sql) else {
-                // Segundo caminho, igualmente confinado (`invite_exists`), só para decidir
-                // entre "nunca existiu" e "existiu mas venceu/foi revogado" — sem conceder
-                // um SELECT direto na tabela (T-06-06).
-                let codeExisted = try await Self.inviteCodeExists(code: normalizedCode, on: sql)
-                if codeExisted {
+                // A5: a filiação atual da pessoa, em qualquer casa (decisão do Joel de
+                // 29/11/2026, item 1: quem já tem casa não entra em outra).
+                let currentMembership = try await HouseholdContextMiddleware.membership(of: userID, on: transactionDB)
+
+                // `resolve_invite` roda como o dono da tabela (SECURITY DEFINER) — funciona
+                // mesmo sem nenhum contexto de casa aplicado ainda. Devolve `nil` tanto para
+                // código inexistente quanto expirado/revogado.
+                guard let householdID = try await Self.resolveInviteHouseholdID(code: normalizedCode, on: sql) else {
+                    // Segundo caminho, igualmente confinado (`invite_exists`), só para decidir
+                    // entre "nunca existiu" e "existiu mas venceu/foi revogado" — sem conceder
+                    // um SELECT direto na tabela (T-06-06).
+                    let codeExisted = try await Self.inviteCodeExists(code: normalizedCode, on: sql)
+                    if codeExisted {
+                        return try Self.inviteExpiredResponse()
+                    }
                     return try Self.errorResponse(
-                        code: .inviteExpired,
-                        message: "Este convite expirou.",
-                        status: .gone
+                        code: .inviteInvalid,
+                        message: "Código de convite inválido.",
+                        status: .notFound
                     )
                 }
-                return try Self.errorResponse(
-                    code: .inviteInvalid,
-                    message: "Código de convite inválido.",
-                    status: .notFound
+
+                if let currentMembership, currentMembership.$household.id != householdID {
+                    return try Self.alreadyMemberResponse()
+                }
+
+                try await HouseholdContextMiddleware.applyCurrentHouseholdContext(
+                    householdID: householdID,
+                    on: transactionDB
                 )
-            }
 
-            try await HouseholdContextMiddleware.applyCurrentHouseholdContext(
-                householdID: householdID,
-                on: transactionDB
-            )
+                // A8: a casa pode ter sido apagada entre a resolução do código e aqui.
+                guard let household = try await Household.find(householdID, on: transactionDB) else {
+                    return try Self.inviteExpiredResponse()
+                }
 
-            guard let household = try await Household.find(householdID, on: transactionDB) else {
-                throw Abort(.internalServerError)
-            }
+                // Já é membro desta casa? 200 idempotente, nunca uma segunda linha.
+                if let currentMembership {
+                    return try await Self.alreadyInThisHouseholdResponse(
+                        household: household,
+                        membership: currentMembership,
+                        on: transactionDB
+                    )
+                }
 
-            // Já é membro? 200 idempotente, nunca uma segunda linha (unique(household_id,
-            // user_id) do schema também garante isso a nível de banco).
-            if let existing = try await HouseholdMember.query(on: transactionDB)
-                .filter(\.$household.$id == householdID)
-                .filter(\.$user.$id == userID)
-                .first()
-            {
+                // Trava a linha da casa — é este lock que fecha a corrida do cap de 10 (T-06-02,
+                // 01-RESEARCH.md Pitfall 3). Contagem e INSERT acontecem dentro da mesma
+                // transação que segura este lock.
+                guard try await Self.lockHouseholdRow(householdID: householdID, on: sql) != nil else {
+                    // A8: apagada pelo último membro enquanto este join esperava a trava.
+                    return try Self.inviteExpiredResponse()
+                }
+
+                // A6: segunda leitura do convite, já com o lock da casa. O Postgres está em READ
+                // COMMITTED: cada comando enxerga o que foi confirmado antes dele começar.
+                // `removeMember` e `revokeInvites` revogam segurando este mesmo lock até o commit,
+                // então uma revogação que terminou enquanto este `join` esperava aparece aqui. Sem
+                // isto, quem passou pela primeira leitura antes da revogação (inclusive o membro que
+                // acabou de ser removido) entraria com o código já revogado.
+                guard try await Self.resolveInviteHouseholdID(code: normalizedCode, on: sql) == householdID else {
+                    return try Self.inviteExpiredResponse()
+                }
+
+                // A5/B9: a filiação de novo, já com a trava. Outro join da mesma pessoa para
+                // esta casa que terminou enquanto este esperava aparece aqui (200 idempotente);
+                // um para outra casa não pega esta trava, e quem o barra é o índice, na gravação.
+                if let raced = try await HouseholdContextMiddleware.membership(of: userID, on: transactionDB) {
+                    guard raced.$household.id == householdID else {
+                        return try Self.alreadyMemberResponse()
+                    }
+                    return try await Self.alreadyInThisHouseholdResponse(
+                        household: household,
+                        membership: raced,
+                        on: transactionDB
+                    )
+                }
+
                 let memberCount = try await HouseholdMember.query(on: transactionDB)
                     .filter(\.$household.$id == householdID)
                     .count()
+                guard memberCount < Self.maxHouseholdMembers else {
+                    return try Self.errorResponse(
+                        code: .householdFull,
+                        message: "Esta casa já atingiu o limite de \(Self.maxHouseholdMembers) membros.",
+                        status: .conflict
+                    )
+                }
+
+                // Papel de quem entra por convite: sempre .adulto, decidido aqui — nunca lido de
+                // JoinHouseholdRequest, que nem carrega esse campo (D-07).
+                let member = HouseholdMember(
+                    householdID: householdID,
+                    userID: userID,
+                    role: MemberRole.adulto.rawValue
+                )
+                try await Self.saveMembership(member, on: transactionDB)
+
                 let dto = HouseholdDTO(
                     id: householdID,
                     name: household.name,
-                    memberCount: memberCount,
-                    myRole: MemberRole(knownRawValue: existing.role) ?? .adulto
+                    memberCount: memberCount + 1,
+                    myRole: .adulto
                 )
                 return try Self.jsonResponse(dto, status: .ok)
             }
-
-            // Trava a linha da casa — é este lock que fecha a corrida do cap de 10 (T-06-02,
-            // 01-RESEARCH.md Pitfall 3). Contagem e INSERT acontecem dentro da mesma
-            // transação que segura este lock.
-            guard try await Self.lockHouseholdRow(householdID: householdID, on: sql) != nil else {
-                throw Abort(.internalServerError)
-            }
-
-            // A6: segunda leitura do convite, já com o lock da casa. O Postgres está em READ
-            // COMMITTED: cada comando enxerga o que foi confirmado antes dele começar.
-            // `removeMember` e `revokeInvites` revogam segurando este mesmo lock até o commit,
-            // então uma revogação que terminou enquanto este `join` esperava aparece aqui. Sem
-            // isto, quem passou pela primeira leitura antes da revogação (inclusive o membro que
-            // acabou de ser removido) entraria com o código já revogado.
-            guard try await Self.resolveInviteHouseholdID(code: normalizedCode, on: sql) == householdID else {
-                return try Self.errorResponse(
-                    code: .inviteExpired,
-                    message: "Este convite expirou.",
-                    status: .gone
-                )
-            }
-
-            let memberCount = try await HouseholdMember.query(on: transactionDB)
-                .filter(\.$household.$id == householdID)
-                .count()
-            guard memberCount < Self.maxHouseholdMembers else {
-                return try Self.errorResponse(
-                    code: .householdFull,
-                    message: "Esta casa já atingiu o limite de \(Self.maxHouseholdMembers) membros.",
-                    status: .conflict
-                )
-            }
-
-            // Papel de quem entra por convite: sempre .adulto, decidido aqui — nunca lido de
-            // JoinHouseholdRequest, que nem carrega esse campo (D-07).
-            let member = HouseholdMember(
-                householdID: householdID,
-                userID: userID,
-                role: MemberRole.adulto.rawValue
-            )
-            try await member.save(on: transactionDB)
-
-            let dto = HouseholdDTO(
-                id: householdID,
-                name: household.name,
-                memberCount: memberCount + 1,
-                myRole: .adulto
-            )
-            return try Self.jsonResponse(dto, status: .ok)
+        } catch is AlreadyInAHouseholdError {
+            // A5: o índice barrou a segunda filiação (outra casa, ao mesmo tempo). Fora da
+            // transação de propósito: ela já foi desfeita quando o erro chegou aqui.
+            return try Self.alreadyMemberResponse()
         }
     }
 
@@ -690,9 +711,56 @@ struct HouseholdController: RouteCollection {
         try Self.jsonResponse(APIErrorResponse(code: code, message: message), status: status)
     }
 
+    /// A5 — a mesma resposta de `create` e `join` para quem já tem casa (decisão do Joel de
+    /// 29/11/2026, item 1).
+    private static func alreadyMemberResponse() throws -> Response {
+        try Self.errorResponse(code: .alreadyMember, message: "Você já pertence a uma casa.", status: .conflict)
+    }
+
+    /// O 410 de `join` para convite vencido ou revogado, e também para a casa que sumiu no
+    /// meio do pedido (A8): o convite morreu com ela.
+    private static func inviteExpiredResponse() throws -> Response {
+        try Self.errorResponse(code: .inviteExpired, message: "Este convite expirou.", status: .gone)
+    }
+
+    /// O 200 idempotente de `join` para quem já é membro da casa do convite: nenhuma segunda
+    /// linha, o mesmo `HouseholdDTO` de quem acabou de entrar, com o papel que a pessoa tem.
+    private static func alreadyInThisHouseholdResponse(
+        household: Household,
+        membership: HouseholdMember,
+        on database: any Database
+    ) async throws -> Response {
+        let householdID = try household.requireID()
+        let memberCount = try await HouseholdMember.query(on: database)
+            .filter(\.$household.$id == householdID)
+            .count()
+        let dto = HouseholdDTO(
+            id: householdID,
+            name: household.name,
+            memberCount: memberCount,
+            myRole: MemberRole(knownRawValue: membership.role) ?? .adulto
+        )
+        return try Self.jsonResponse(dto, status: .ok)
+    }
+
+    /// Grava a filiação. Violação de restrição aqui é sempre a segunda casa da mesma pessoa
+    /// (índice de `AddOneHouseholdPerUser`), porque a mesma casa já foi conferida sob a trava;
+    /// vira `AlreadyInAHouseholdError` para quem chama responder 409 fora da transação.
+    private static func saveMembership(_ member: HouseholdMember, on database: any Database) async throws {
+        do {
+            try await member.save(on: database)
+        } catch let error as any DatabaseError where error.isConstraintFailure {
+            throw AlreadyInAHouseholdError()
+        }
+    }
+
     private static func jsonResponse(_ body: some Encodable, status: HTTPStatus) throws -> Response {
         let response = Response(status: status)
         try response.content.encode(body, as: .json)
         return response
     }
 }
+
+/// A5 — o banco recusou a filiação porque a pessoa já tem outra casa. Sai da transação (que
+/// então desfaz tudo) e vira 409 `alreadyMember` em `create` e `join`.
+private struct AlreadyInAHouseholdError: Error {}

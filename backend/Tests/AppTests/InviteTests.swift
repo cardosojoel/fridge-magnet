@@ -260,48 +260,6 @@ final class InviteTests: XCTestCase {
         return coAdmin
     }
 
-    /// Segura a trava da linha da casa (o mesmo `SELECT ... FOR UPDATE` de
-    /// `lockHouseholdRow`) numa transação própria, pela conexão do papel de runtime com o
-    /// contexto da casa, dispara `blockedRequest` e espera em `pg_locks` até ele ficar parado
-    /// atrás desta transação. Ainda com a trava, roda `beforeReleasing` na mesma transação e
-    /// confirma; só então devolve o resultado do pedido. É o que fixa, sem depender de sorte,
-    /// a ordem "o pedido passou pela primeira leitura, a mudança foi confirmada enquanto ele
-    /// esperava a trava, e ele continuou depois".
-    private static func whileHoldingHouseholdLock<R: Sendable>(
-        app: Application,
-        householdID: UUID,
-        blockedRequest: @escaping @Sendable () async throws -> R,
-        beforeReleasing: @escaping @Sendable (any SQLDatabase) async throws -> Void
-    ) async throws -> R {
-        let pending = try await TestSupport.withAppRoleConnection(app: app, householdID: householdID) { sql in
-            let locked = try await sql.raw("""
-                SELECT id FROM households WHERE id = \(bind: householdID) FOR UPDATE
-                """).first()
-            XCTAssertNotNil(locked, "a transação do teste precisa segurar a trava da casa")
-
-            let request = Task { try await blockedRequest() }
-            var waiting = false
-            for _ in 0..<1_000 {
-                let row = try await sql.raw("""
-                    SELECT EXISTS (
-                        SELECT 1 FROM pg_catalog.pg_locks l
-                        WHERE NOT l.granted
-                          AND pg_catalog.pg_backend_pid() = ANY (pg_catalog.pg_blocking_pids(l.pid))
-                    ) AS waiting
-                    """).first()
-                if try row?.decode(column: "waiting", as: Bool.self) == true {
-                    waiting = true
-                    break
-                }
-                try await Task.sleep(nanoseconds: 10_000_000)
-            }
-            XCTAssertTrue(waiting, "o pedido precisa ficar parado na trava da casa antes da mudança")
-            try await beforeReleasing(sql)
-            return request
-        }
-        return try await pending.value
-    }
-
     // MARK: POST /api/v1/households/current/invites
 
     func testCreateInviteAsAdminReturnsSixCharacterCodeAndSevenDayExpiry() async throws {
@@ -817,7 +775,7 @@ final class InviteTests: XCTestCase {
             let householdID = household.id
             let newcomerToken = newcomer.token
 
-            let joined = try await Self.whileHoldingHouseholdLock(
+            let joined = try await TestSupport.whileHoldingHouseholdLock(
                 app: app,
                 householdID: householdID,
                 blockedRequest: { try await Self.postJoin(app: app, bearer: newcomerToken, code: code) },
@@ -853,7 +811,7 @@ final class InviteTests: XCTestCase {
             let coAdminID = coAdmin.id
             let coAdminToken = coAdmin.token
 
-            let created = try await Self.whileHoldingHouseholdLock(
+            let created = try await TestSupport.whileHoldingHouseholdLock(
                 app: app,
                 householdID: householdID,
                 blockedRequest: { try await Self.postInvite(app: app, bearer: coAdminToken) },
