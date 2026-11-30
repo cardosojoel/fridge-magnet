@@ -134,8 +134,12 @@ final class SessionStore {
                 await notificationClearer.clearAccountNotifications()
             }
         } catch APIClientError.sessionExpired {
-            // Já tratado por `handleSessionExpired()`, chamado de dentro de `APIClient`
-            // antes deste erro subir — não sobrescrever o `.signedOut` que ela já deixou.
+            // Nada a fazer aqui, em nenhum dos casos. Ou a sessão guardada acabou e
+            // `APIClient` já chamou `handleSessionExpired()` antes deste erro subir, ou a
+            // sessão mudou durante a renovação (a pessoa saiu, ou saiu e entrou com outra
+            // conta) e o erro é só desta chamada antiga: o aviso não veio de propósito, e
+            // agir aqui derrubaria a sessão nova. Quem mudar este ramo para encerrar a sessão
+            // por conta própria precisa antes de `guard generation == sessionGeneration`.
             return
         } catch {
             // Falha de rede transitória ao reconfirmar (não é sessão encerrada): cai para o
