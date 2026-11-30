@@ -886,6 +886,7 @@ actor FakeObjectStorageClient: ObjectStorageClient {
     private(set) var metadataQueriedKeys: [String] = []
     private var metadataByKey: [String: ObjectMetadata] = [:]
     private var shouldFailNextSignature = false
+    private var shouldFailNextDelete = false
 
     /// Simula "o objeto realmente chegou no bucket" — o que `confirm` verifica via
     /// `objectExists` antes de gravar qualquer linha (02-RESEARCH.md Pitfall 3).
@@ -924,7 +925,17 @@ actor FakeObjectStorageClient: ObjectStorageClient {
         existingKeys.contains(key)
     }
 
+    /// Simula o armazenamento recusando a próxima remoção (A8): a próxima chamada a
+    /// `deleteObjects` lança `ObjectStorageDeleteError` sem registrar nenhuma chave como apagada.
+    func failNextDelete() {
+        shouldFailNextDelete = true
+    }
+
     func deleteObjects(keys: [String]) async throws {
+        if shouldFailNextDelete {
+            shouldFailNextDelete = false
+            throw ObjectStorageDeleteError(failedCount: keys.count)
+        }
         deletedKeys.append(contentsOf: keys)
     }
 

@@ -604,6 +604,12 @@ struct HouseholdController: RouteCollection {
     /// pode sair da própria casa. Nunca aceita um alvo: opera só sobre a linha do próprio
     /// requisitante (T-10-04), o que também é o que mantém esta rota fora do alcance de
     /// `RequireRoleMiddleware([.admin])` sem abrir um segundo caminho de remoção de terceiros.
+    ///
+    /// A8 (decisão do Joel de 29/11/2026, item 2): o último membro sai apagando a casa e tudo o
+    /// que há nela, mas só com a confirmação no corpo (`LeaveHouseholdRequest`) nomeando a casa
+    /// dele, conferida sob a trava. Sem ela, 409 `householdDeletionNotConfirmed` e nada sai.
+    /// Com outros membros a confirmação é ignorada, e quem é o único admin continua barrado
+    /// (`lastAdmin`).
     @Sendable
     func leaveHousehold(req: Request) async throws -> Response {
         guard let context = req.householdContext else {
@@ -614,23 +620,39 @@ struct HouseholdController: RouteCollection {
         guard let sql = req.scopedDB as? SQLDatabase else {
             fatalError("HouseholdController.leaveHousehold exige um SQLDatabase (FluentSQL escape hatch)")
         }
-
-        guard let membership = try await HouseholdMember.query(on: req.scopedDB)
-            .filter(\.$household.$id == context.householdID)
-            .filter(\.$user.$id == userID)
-            .first()
-        else {
-            // Impossível na prática — HouseholdContextMiddleware já exige esta linha para
-            // resolver o próprio contexto da rota — mas fail-closed em vez de assumir.
-            throw Abort(.notFound)
-        }
+        let confirmedHouseholdID = try Self.leaveConfirmedHouseholdID(req)
 
         // `SELECT ... FOR UPDATE` na linha da casa — mesmo lock de `removeMember`/
         // `updateMemberRole`/`join`. É o que serializa dois admins tocando "Sair" no mesmo
         // segundo: sem ele, os dois passariam pela contagem antes de qualquer um deletar sua
-        // própria linha, e a casa ficaria órfã (T-10-01).
+        // própria linha, e a casa ficaria órfã (T-10-01). Trava nula: a casa foi apagada (por
+        // outro aparelho da mesma pessoa) enquanto este pedido esperava.
         guard try await Self.lockHouseholdRow(householdID: context.householdID, on: sql) != nil else {
-            throw Abort(.internalServerError)
+            return try Self.notInAHouseholdResponse()
+        }
+
+        // Os membros são lidos só agora, já com a trava: o que o middleware leu antes dela pode
+        // ter mudado enquanto este pedido esperava.
+        let members = try await HouseholdMember.query(on: req.scopedDB)
+            .filter(\.$household.$id == context.householdID)
+            .all()
+        guard let membership = members.first(where: { $0.$user.id == userID }) else {
+            // Removido enquanto esperava a trava: a mesma resposta do middleware.
+            return try Self.notInAHouseholdResponse()
+        }
+
+        if members.count == 1 {
+            // Na corrida de dois admins saindo juntos, o segundo chega aqui sozinho e sem corpo,
+            // e recebe este 409; o app reabre o diálogo de apagar. O id do corpo só restringe:
+            // a casa apagada é sempre a do contexto, e um id diferente não apaga nada.
+            guard confirmedHouseholdID == context.householdID else {
+                return try Self.errorResponse(
+                    code: .householdDeletionNotConfirmed,
+                    message: "Você é a única pessoa da casa. Para sair, confirme que a casa e tudo o que há nela serão apagados.",
+                    status: .conflict
+                )
+            }
+            return try await Self.deleteHousehold(householdID: context.householdID, req: req)
         }
 
         let wouldOrphanHousehold = try await Self.wouldLeaveHouseholdWithoutAdmin(
@@ -654,6 +676,58 @@ struct HouseholdController: RouteCollection {
             .filter(\.$household.$id == context.householdID)
             .delete()
         return Response(status: .noContent)
+    }
+
+    /// A8 — a casa que a pessoa confirmou apagar, lida do corpo. Sem corpo (app antigo, saída
+    /// comum) é `nil`; corpo malformado lança e a rota responde 400 antes de qualquer leitura.
+    /// O id só restringe: quem decide a casa é o contexto, e um id diferente não apaga nada.
+    private static func leaveConfirmedHouseholdID(_ req: Request) throws -> UUID? {
+        guard let body = req.body.data, body.readableBytes > 0 else { return nil }
+        return try req.content.decode(LeaveHouseholdRequest.self).confirmsDeletionOfHouseholdID
+    }
+
+    /// A8 — apaga a casa de quem é o último membro (decisão do Joel de 29/11/2026, item 2).
+    /// Pré-condição: a transação do middleware segura `lockHouseholdRow` (FOR UPDATE) e, já com
+    /// a trava, o requisitante foi conferido como único membro e confirmou no corpo esta casa.
+    ///
+    /// Ordem: fotos no armazenamento, depois o banco. Se o armazenamento falhar (503), nenhuma
+    /// linha foi apagada, mas os lotes anteriores ao que falhou já saíram do armazenamento.
+    /// Se o DELETE abaixo falhar (500; por exemplo, impasse com uma escrita concorrente do
+    /// próprio dono que já segurava a linha de um recado), as linhas ficam sem parte dos
+    /// arquivos. Nos dois casos a nova tentativa termina: apagar chave inexistente é sucesso,
+    /// e nada aqui depende de o arquivo ainda existir. O FOR UPDATE da trava
+    /// conflita com o FOR KEY SHARE que todo INSERT nas tabelas da casa pega para a chave
+    /// estrangeira: um `confirm` de foto em voo terminou antes desta leitura ou espera e falha
+    /// depois. Trocar a trava por FOR NO KEY UPDATE (B7) quebra isso e deixa arquivo órfão.
+    /// O DELETE em `households` leva o resto pelas chaves estrangeiras em cascata (a ação
+    /// referencial roda como dono da tabela filha, fora da RLS).
+    private static func deleteHousehold(householdID: UUID, req: Request) async throws -> Response {
+        let objectKeys = try await RecadoPhoto.query(on: req.scopedDB)
+            .filter(\.$household.$id == householdID)
+            .all()
+            .map(\.objectKey)
+        do {
+            try await req.application.objectStorageClient.deleteObjects(keys: objectKeys)
+        } catch {
+            // Só a contagem: nada de chave, id ou erro cru no log.
+            req.logger.error("exclusão de casa: o armazenamento não apagou as fotos (\(objectKeys.count)); a casa não foi apagada")
+            return try Self.errorResponse(
+                code: .internalError,
+                message: "Não foi possível apagar a casa agora. Tente de novo.",
+                status: .serviceUnavailable
+            )
+        }
+        guard let household = try await Household.find(householdID, on: req.scopedDB) else {
+            return try Self.notInAHouseholdResponse()
+        }
+        try await household.delete(on: req.scopedDB)
+        return Response(status: .noContent)
+    }
+
+    /// O 403 de quem não pertence mais a esta casa: a mesma resposta de
+    /// `HouseholdContextMiddleware` quando não acha a filiação.
+    private static func notInAHouseholdResponse() throws -> Response {
+        try Self.errorResponse(code: .forbidden, message: "Você ainda não pertence a uma casa.", status: .forbidden)
     }
 
     /// Verdadeiro se remover, rebaixar **ou** deixar sair `excludingMemberID` deixaria a casa

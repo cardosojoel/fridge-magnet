@@ -43,6 +43,11 @@ public enum APIErrorCode: String, Codable, Sendable {
     /// bucket (409) — o confirm faz `HEAD` contra o armazenamento antes de gravar a linha.
     /// Plano 02-04, 02-RESEARCH.md Pitfall 3.
     case photoNotUploaded
+    /// `DELETE /api/v1/households/current/membership` (409) — quem sai é o único membro da
+    /// casa e não confirmou apagá-la, ou confirmou apagar outra casa (`LeaveHouseholdRequest`).
+    /// Nada é apagado; o app recarrega a casa e pede a confirmação. Achado A8, decisão do Joel
+    /// de 29/11/2026, item 2.
+    case householdDeletionNotConfirmed
 }
 
 /// Corpo de erro padrão devolvido por qualquer rota da API.

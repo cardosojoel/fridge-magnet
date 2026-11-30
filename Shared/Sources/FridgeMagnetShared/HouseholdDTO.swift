@@ -82,6 +82,19 @@ public struct JoinHouseholdRequest: Codable, Sendable {
     }
 }
 
+/// Corpo opcional de `DELETE /api/v1/households/current/membership` (A8). Só existe quando a
+/// pessoa confirmou apagar a casa, e nomeia a casa que ela viu no diálogo. Só vale quando quem
+/// sai é o último membro e o id é o da casa dela: aí a casa e tudo o que há nela são apagados.
+/// Id de outra casa não apaga nada. Com outros membros o servidor ignora o corpo. Sem corpo,
+/// não há confirmação.
+public struct LeaveHouseholdRequest: Codable, Sendable {
+    public var confirmsDeletionOfHouseholdID: UUID
+
+    public init(confirmsDeletionOfHouseholdID: UUID) {
+        self.confirmsDeletionOfHouseholdID = confirmsDeletionOfHouseholdID
+    }
+}
+
 /// Um membro da casa do requisitante, para `GET /api/v1/households/current/members`.
 /// `id` é o id da linha de `household_members` (não o `user.id`) — é o mesmo valor usado
 /// como `memberID` em `PATCH .../members/:memberID/role` e em

@@ -10,6 +10,11 @@ import XCTVapor
 /// plano 01-06 e reusada aqui, não reimplementada) aplicada às duas rotas novas sob o mesmo
 /// `FOR UPDATE` da casa. Mesmo padrão de helpers duplicados de `InviteTests`/
 /// `RoleEnforcementTests` — sem estado compartilhado entre os três arquivos.
+///
+/// Desde o A8, quem está sozinho na casa não recebe mais `lastAdmin` ao sair: o servidor pede
+/// a confirmação de apagar a casa (`householdDeletionNotConfirmed`). Por isso a corrida de dois
+/// admins saindo juntos termina em um 204 e um pedido de confirmação de apagar, nunca em dois
+/// 204. A exclusão confirmada em si é coberta por `HouseholdDeletionTests`.
 final class MembershipTests: XCTestCase {
     // MARK: Helpers de request
 
@@ -347,12 +352,20 @@ final class MembershipTests: XCTestCase {
             let admin = try await Self.makeUserAndToken(app: app, displayName: "Admin")
             _ = try await Self.postHousehold(app: app, bearer: admin.token)
 
+            // Sozinho e sem confirmação: o servidor pede a confirmação de apagar a casa (A8),
+            // nunca sai sem ela.
             let attempt = try await Self.deleteMembership(app: app, bearer: admin.token)
             XCTAssertEqual(attempt.status, .conflict)
-            XCTAssertEqual(attempt.error?.code, .lastAdmin)
+            XCTAssertEqual(attempt.error?.code, .householdDeletionNotConfirmed)
 
             let adult = try await Self.makeUserAndToken(app: app, displayName: "Segundo Admin")
             try await Self.joinAsAdulto(app: app, adminBearer: admin.token, memberBearer: adult.token)
+
+            // Único admin com outros membros: continua barrado.
+            let onlyAdminAttempt = try await Self.deleteMembership(app: app, bearer: admin.token)
+            XCTAssertEqual(onlyAdminAttempt.status, .conflict)
+            XCTAssertEqual(onlyAdminAttempt.error?.code, .lastAdmin)
+
             let members = try await Self.getMembers(app: app, bearer: admin.token)
             let adultMemberID = try XCTUnwrap(members.dtos?.first { $0.displayName == "Segundo Admin" }?.id)
             let promote = try await Self.patchMemberRole(app: app, bearer: admin.token, memberID: adultMemberID, role: .admin)
@@ -364,6 +377,9 @@ final class MembershipTests: XCTestCase {
         }
     }
 
+    /// Dois admins saem no mesmo instante, sem corpo. O primeiro a pegar a trava da casa sai
+    /// (204); o segundo relê os membros sob a trava, se encontra sozinho e recebe o pedido de
+    /// confirmação de apagar a casa (409 `householdDeletionNotConfirmed`), continuando admin.
     func testConcurrentLastTwoAdminsLeavingLeavesExactlyOneAdmin() async throws {
         try await TestSupport.withApp { app in
             let adminA = try await Self.makeUserAndToken(app: app, displayName: "Admin A")
@@ -380,14 +396,15 @@ final class MembershipTests: XCTestCase {
             let (raceA, raceB) = try await (resultA, resultB)
 
             let statuses = [raceA.status, raceB.status]
-            XCTAssertEqual(statuses.filter { $0 == .noContent }.count, 1, "exatamente uma das duas saídas concorrentes deve ter sucesso")
-            XCTAssertEqual(statuses.filter { $0 == .conflict }.count, 1, "e exatamente um lastAdmin, nunca dois sucessos")
+            XCTAssertEqual(statuses.filter { $0 == .noContent }.count, 1, "exatamente uma das duas saídas concorrentes deve ter sucesso, nunca duas")
+            XCTAssertEqual(statuses.filter { $0 == .conflict }.count, 1)
 
+            // Quem pegou a trava depois já está sozinho: o servidor pede a confirmação de
+            // apagar a casa (A8), e o app reabre o diálogo de apagar. Nunca dois 204.
             let errorCodes = [raceA.error?.code, raceB.error?.code].compactMap { $0 }
-            XCTAssertEqual(errorCodes, [.lastAdmin])
+            XCTAssertEqual(errorCodes, [.householdDeletionNotConfirmed])
 
-            // Quem recebeu lastAdmin é quem ficou — a casa termina com exatamente um membro,
-            // e esse membro continua admin (a invariante nunca foi violada, mesmo sob corrida).
+            // Quem ficou continua admin e sozinho — a casa nunca ficou sem admin.
             let stayedBearer = raceA.status == .conflict ? adminA.token : adminB.token
             let remaining = try await Self.getMembers(app: app, bearer: stayedBearer)
             XCTAssertEqual(remaining.dtos?.count, 1)
