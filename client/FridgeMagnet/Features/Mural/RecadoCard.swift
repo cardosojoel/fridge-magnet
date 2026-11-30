@@ -158,7 +158,7 @@ struct RecadoCard: View {
     }
 
     /// Localização do recado publicado (D-12, plano 02-10) — exatamente dois elementos,
-    /// nesta ordem: linha de pino em círculo + texto guardado (ambos em `.secondary`, cor
+    /// nesta ordem: linha de pino em círculo + texto guardado (ambos em `onSurfaceVariant`, cor
     /// neutra e nunca destaque — numa publicação a localização já não é uma seleção ativa,
     /// §Color do 02-UI-SPEC.md), e o trecho de mapa logo abaixo. O texto guardado é a
     /// própria cópia, sem invólucro, quebrando em até duas linhas antes de truncar. Sem
@@ -366,7 +366,7 @@ struct RecadoCard: View {
     /// Heurística de "provavelmente passa de ~5 linhas" — sem medir layout de verdade
     /// (backstop, 02-UI-SPEC.md "long-text | feed (recado text)": "verificado visualmente,
     /// sem teste explícito de contagem de linha definido"). ~40 caracteres por linha é uma
-    /// aproximação razoável para `.body` em largura de tela de telefone.
+    /// aproximação razoável para `bodyLarge` em largura de tela de telefone.
     private func isLikelyTruncated(_ text: String) -> Bool {
         let approxCharsPerLine = 40
         let lineBreaks = text.filter { $0 == "\n" }.count

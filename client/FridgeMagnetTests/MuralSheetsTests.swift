@@ -9,6 +9,11 @@ final class MuralSheetsTests: XCTestCase {
         XCTAssertEqual(ArchivedRecadosView.navigationTitleText, FMCopy.muralArchivedTitle)
     }
 
+    func testCommentSendIndicatorTakesTheButtonSpace() {
+        XCTAssertGreaterThanOrEqual(RecadoDetailView.sendIndicatorSize, MDTouchTarget.minimum)
+        XCTAssertGreaterThanOrEqual(RecadoDetailView.sendIndicatorSize, MDIconButtonMetrics.containerSize)
+    }
+
     func testSheetsBuild() {
         _ = MentionPickerView(initiallySelected: []) { _ in }
         _ = LocationSearchView { _ in }

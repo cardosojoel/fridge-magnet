@@ -20,6 +20,11 @@ struct RecadoDetailView: View {
     /// (plano 02-06 Task 3): o feed já buscou em lote, a folha não refaz a busca.
     let photoURLs: [PhotoDownloadDTO]
 
+    /// Lado do indicador de envio do comentário: o mesmo espaço que o botão de enviar ocupa
+    /// (o maior entre a área tocável mínima e o contêiner do botão de ícone), para a linha não
+    /// pular quando o botão troca pelo indicador.
+    static let sendIndicatorSize: CGFloat = max(MDTouchTarget.minimum, MDIconButtonMetrics.containerSize)
+
     init(recado: RecadoDTO, photoURLs: [PhotoDownloadDTO] = [], apiClient: APIClient = APIClient()) {
         _viewModel = State(initialValue: RecadoDetailViewModel(recado: recado, apiClient: apiClient))
         self.photoURLs = photoURLs
@@ -259,7 +264,7 @@ struct RecadoDetailView: View {
     private var sendButton: some View {
         if viewModel.isSubmittingComment {
             ProgressView()
-                .frame(width: MDTouchTarget.minimum, height: MDTouchTarget.minimum)
+                .frame(width: Self.sendIndicatorSize, height: Self.sendIndicatorSize)
         } else {
             MDIconButton(
                 systemImage: "paperplane.fill",

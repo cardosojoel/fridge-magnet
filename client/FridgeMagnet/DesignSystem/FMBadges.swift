@@ -62,6 +62,7 @@ struct FMOnPhotoLabel: View {
         HStack(spacing: MDSpacing.s4) {
             if let systemImage {
                 Image(systemName: systemImage)
+                    .accessibilityHidden(true)
             }
             Text(text)
         }
@@ -70,6 +71,25 @@ struct FMOnPhotoLabel: View {
         .padding(.horizontal, MDSpacing.s8)
         .padding(.vertical, MDSpacing.s4)
         .background(MDRoleStyle(Self.container), in: MDRoundedShape(.full))
+    }
+}
+
+/// Rótulo de um botão que mora sobre a foto (o "tentar de novo" da foto que falhou): a mesma
+/// legenda de `FMOnPhotoLabel`, com a área tocável mínima do pacote (48 no iPhone e no iPad,
+/// 36 no Mac). Sozinha, a legenda tem cerca de 28 de altura, pequena demais para o dedo, e esse
+/// toque é o único caminho para recuperar uma foto que não subiu.
+struct FMOnPhotoButtonLabel: View {
+    let text: String
+    let systemImage: String?
+
+    init(_ text: String, systemImage: String? = nil) {
+        self.text = text
+        self.systemImage = systemImage
+    }
+
+    var body: some View {
+        FMOnPhotoLabel(text, systemImage: systemImage)
+            .mdTouchTarget()
     }
 }
 

@@ -6,9 +6,9 @@ import MaterialDesign
 /// de cor). Este arquivo trava só as medidas que são do app e não do pacote, para uma fase futura
 /// não mudar 56pt para 52pt em silêncio.
 final class DesignTokenTests: XCTestCase {
-    /// Dimensões de componente do compose em tela cheia e demais medidas do app (02-UI-SPEC.md
-    /// § Addendum 2, D-13) — travadas por teste para ninguém "arredondar" um valor depois sem
-    /// passar pelo contrato visual.
+    /// Medidas do app que o Material não define: tamanhos do compose e da folha, da prévia de
+    /// local, da miniatura, da linha de membro e do botão do login — travadas por teste para
+    /// ninguém "arredondar" um valor depois sem passar pelo desenho.
     func testAppMetricsMatchUISpec() {
         XCTAssertEqual(FMAppMetrics.composeSheetMinWidth, 560)
         XCTAssertEqual(FMAppMetrics.composeSheetMinHeight, 640)

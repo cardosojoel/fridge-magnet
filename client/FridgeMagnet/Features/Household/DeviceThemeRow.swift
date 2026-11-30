@@ -13,6 +13,8 @@ struct DeviceThemeRow: View {
             Text(FMCopy.deviceThemeRowLabel)
                 .mdTypography(.bodyLarge)
                 .foregroundStyle(.md(.onSurface))
+                // O mesmo texto já é o rótulo de acessibilidade do seletor logo abaixo.
+                .accessibilityHidden(true)
             MDSegmentedButton(
                 selection: Binding(
                     get: { FMThemePreference.resolvedTheme(storedTheme) },

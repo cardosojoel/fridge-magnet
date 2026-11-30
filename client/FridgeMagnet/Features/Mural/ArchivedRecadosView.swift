@@ -21,9 +21,8 @@ import SwiftUI
 /// proporção quadrada e mesmo recorte de cantos do cartão do feed), texto cortado em 5
 /// linhas **sem** botão de expandir (é superfície de contexto para decidir, não superfície
 /// de leitura), e um único botão de ação — Desarquivar, botão de texto do Material (o único
-/// CTA da tela). Ficam
-/// deliberadamente de fora: barra de reações, prévia de comentários, chips de menção e menu
-/// de overflow.
+/// CTA da tela). Ficam deliberadamente de fora: barra de reações, prévia de comentários,
+/// chips de menção e menu de overflow.
 struct ArchivedRecadosView: View {
     @State private var viewModel = ArchivedRecadosViewModel()
 

@@ -390,7 +390,7 @@ struct ComposeRecadoView: View {
                 Button {
                     Task { await viewModel.retryUpload(photoID: photo.id) }
                 } label: {
-                    FMOnPhotoLabel(FMCopy.muralComposePhotoUploadFailedLabel, systemImage: "arrow.clockwise.circle.fill")
+                    FMOnPhotoButtonLabel(FMCopy.muralComposePhotoUploadFailedLabel, systemImage: "arrow.clockwise.circle.fill")
                 }
                 .buttonStyle(.plain)
             }
@@ -435,7 +435,7 @@ struct ComposeRecadoView: View {
 
     /// Dois estados (02-UI-SPEC.md § Addendum, D-12 item 1): sem localização, só o botão de
     /// adicionar (mesmo chip de ação do gatilho de menção — nenhuma linha de campo);
-    /// com localização, o campo do design system com pino de destaque, rótulo editável e
+    /// com localização, o campo do design system com pino neutro, texto editável e botão de
     /// limpar neutro, ligado às mutações do view-model.
     @ViewBuilder
     private var locationSection: some View {

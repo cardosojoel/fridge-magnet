@@ -1016,3 +1016,8 @@ EOF
 ## Roteiro para o Joel (verificação humana, depois da Task 11)
 
 Cada item nos dois temas (Casa → "Tema deste aparelho"), claro e escuro, no iPhone e no Mac, com letra grande e com "Aumentar contraste": login (três botões da mesma altura), criar casa e código inválido (com e sem "Reduzir movimento"), Casa (barra parada, lápis, deslizar para remover, Arquivados com voltar e gesto de borda), convite, primer, mural (rolar com a barra mudando de cor, puxar para atualizar, FAB acima da barra de abas, ⌘N no Mac), cartão com fotos claras (legenda legível), reações no menor iPhone, detalhe e comentário, compose (foto com falha, cancelar), as três folhas, troca de aba sem recarregar nem perder a rolagem, ⌘1/⌘2 no Mac, catálogo de depuração. As dez verificações pendentes das fases 1 e 2 entram já neste visual.
+
+## Notas da integração final
+
+- **Nova Janela e Command N (Mac):** a `WindowGroup` põe "Nova Janela" em Command N no menu Arquivo, o mesmo atalho do botão de criar recado. O app é de janela única, então o item sai do menu (`CommandGroup(replacing: .newItem) {}` em `FridgeMagnetApp.swift`) e Command N fica só do compose; `MuralFeedScreensTests.testMenuBarHasNoCommandNItemSoComposeShortcutIsFree` trava isso. O atalho é da janela e continua vivo com o compose ou o detalhe abertos, por isso a ação do botão só começa um compose novo quando nenhum dos dois está aberto (`MuralFeedView.canStartCompose`).
+- **Base de avisos:** a linha de base da Task 1 tinha 8 avisos; o aviso de `FMStyles.swift` (conversão de função não-Sendable) sumiu junto com o arquivo, apagado na Task 11, e a base agora tem 7. A V do zero da onda de correção final confirma os 7 e nenhum aviso novo.

@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Folha de busca de endereço por texto digitado (D-12, plano 02-10) — mesmo molde visual da
 /// folha do seletor de membros: `mdSheetStyle()`, título em `MDSheetHeader`, e linhas de
-/// resultado em `MDListItem` com a mesma altura mínima de linha. Nenhum indicador de
+/// resultado em `MDListItem`, a mesma linha do seletor. Nenhum indicador de
 /// carregamento é desenhado de propósito: os resultados do completador chegam por atualização
 /// a cada tecla (02-UI-SPEC.md, linha "loading | location-search", backstop confirmado pela
 /// verificação humana desta onda). Tocar numa linha resolve a escolha em nome + coordenada;
@@ -68,7 +68,7 @@ struct LocationSearchView: View {
     /// sem gráfico ou texto extra (o placeholder do campo já carrega a orientação); erro →
     /// vazia, com a mensagem inline acima; populada → uma linha por completion, visualmente
     /// idêntica a uma linha do seletor de membros na mesma superfície: pino à esquerda,
-    /// título e subtítulo em `MDListItem`, altura mínima igual à do seletor.
+    /// título e subtítulo em `MDListItem`, a mesma linha (e a mesma altura própria) do seletor.
     private var resultsArea: some View {
         List(displayedResults, id: \.self) { completion in
             Button {
@@ -77,7 +77,7 @@ struct LocationSearchView: View {
                 MDListItem(
                     headline: completion.title,
                     supporting: completion.subtitle.isEmpty ? nil : completion.subtitle,
-                    leading: { Image(systemName: "mappin.circle.fill") }
+                    leading: { Image(systemName: "mappin.circle.fill").accessibilityHidden(true) }
                 )
                 .contentShape(Rectangle())
             }

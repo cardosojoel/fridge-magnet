@@ -8,6 +8,18 @@ final class MuralFeedScreensTests: XCTestCase {
     func testComposeShortcutIsCommandN() {
         XCTAssertEqual(MuralFeedView.composeShortcutKey, KeyEquivalent("n"))
     }
+    /// O atalho Command N é da janela: com o compose ou o detalhe abertos, não pode abrir outro.
+    func testComposeShortcutDoesNothingWhileComposeOrDetailIsOpen() {
+        XCTAssertTrue(MuralFeedView.canStartCompose(isComposePresented: false, hasOpenDetail: false))
+        XCTAssertFalse(MuralFeedView.canStartCompose(isComposePresented: true, hasOpenDetail: false))
+        XCTAssertFalse(MuralFeedView.canStartCompose(isComposePresented: false, hasOpenDetail: true))
+        XCTAssertFalse(MuralFeedView.canStartCompose(isComposePresented: true, hasOpenDetail: true))
+    }
+    /// A lista reserva embaixo o espaço do botão flutuante (56 de botão mais 16 de cada lado).
+    func testFeedReservesRoomForFloatingButton() {
+        XCTAssertEqual(MuralFeedView.fabClearance, MDFABMetrics.size + 2 * MDFABMetrics.screenMargin)
+        XCTAssertEqual(MuralFeedView.fabClearance, 88)
+    }
     func testCardIsFilledAndPhotoBleedsToCardEdge() {
         XCTAssertEqual(RecadoCard.cardVariant, .filled)
         XCTAssertEqual(RecadoCard.photoBleed, MDCardMetrics.padding)

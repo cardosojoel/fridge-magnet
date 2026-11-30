@@ -35,6 +35,10 @@ struct MuralFeedView: View {
     /// Atalho do botão de criar recado no Mac (Command + N).
     static let composeShortcutKey: KeyEquivalent = "n"
 
+    /// Espaço reservado embaixo da lista para o botão flutuante: altura do botão mais as
+    /// margens de 16 de cima e de baixo.
+    static let fabClearance: CGFloat = MDFABMetrics.size + 2 * MDFABMetrics.screenMargin
+
     var body: some View {
         List {
             switch viewModel.state {
@@ -52,6 +56,9 @@ struct MuralFeedView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        // O botão flutuante fica por cima do fim da lista: sem esta margem, o último cartão
+        // não teria como rolar para fora de baixo dele.
+        .contentMargins(.bottom, Self.fabClearance, for: .scrollContent)
         // Animação padrão de remoção da lista, atrelada à contagem de itens do fluxo e do
         // bloco — é o que dá a remoção animada ao arquivar (D-15) sem trazer o framework
         // de interface para dentro do view-model (`<planner_assumptions>` item 3 do plano
@@ -259,8 +266,15 @@ struct MuralFeedView: View {
         .plainRow()
     }
 
+    /// O atalho Command N continua vivo com o compose ou o detalhe abertos (o botão está por
+    /// baixo da folha, mas o atalho é da janela): nesses casos ele não faz nada.
+    static func canStartCompose(isComposePresented: Bool, hasOpenDetail: Bool) -> Bool {
+        !isComposePresented && !hasOpenDetail
+    }
+
     private var composeFAB: some View {
         MDFAB(systemImage: "plus", accessibilityLabel: FMCopy.muralComposeAccessibilityLabel) {
+            guard Self.canStartCompose(isComposePresented: isComposePresented, hasOpenDetail: selectedRecado != nil) else { return }
             editingRecado = nil
             isComposePresented = true
         }
