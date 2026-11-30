@@ -16,6 +16,8 @@ protocol ObjectStorageClient: Sendable {
     func presignedPutURL(key: String, expiresIn: TimeInterval) async throws -> URL
     func presignedGetURL(key: String, expiresIn: TimeInterval) async throws -> URL
     func objectExists(key: String) async throws -> Bool
+    /// Só volta sem erro quando todas as chaves foram apagadas ou já não existiam; falha parcial
+    /// lança. Nunca registrar as chaves em log.
     func deleteObjects(keys: [String]) async throws
     /// Metadados reais do objeto (`Content-Type`, `Content-Length`) tais como o armazenamento
     /// os reporta — `nil` quando o objeto não existe (mesmo critério de `objectExists`).
@@ -31,6 +33,12 @@ protocol ObjectStorageClient: Sendable {
 struct ObjectMetadata: Sendable {
     var contentType: String
     var byteSize: Int64
+}
+
+/// Erro lançado por `deleteObjects` quando o armazenamento devolve falha para alguma chave.
+/// Leva só a contagem: a chave do objeto não entra no erro, para não ir parar em log.
+struct ObjectStorageDeleteError: Error {
+    let failedCount: Int
 }
 
 /// Erro lançado pelos dois métodos de URL de `NoopObjectStorageClient` — sinaliza "ainda não
@@ -122,12 +130,35 @@ struct SotoS3ObjectStorageClient: ObjectStorageClient {
         }
     }
 
-    /// Remoção em lote — lista vazia devolve sem chamada de rede (o `destroy` de um recado sem
-    /// fotos, plano 02-01, já depende deste comportamento contra o `NoopObjectStorageClient`).
+    /// A API S3 aceita no máximo 1000 chaves por pedido de remoção em lote.
+    static let maxKeysPerDeleteRequest = 1000
+
+    /// Divide as chaves em lotes de até `maxKeysPerDeleteRequest`, sem perder nem reordenar
+    /// nenhuma. Lista vazia não gera lote.
+    static func deleteBatches(_ keys: [String]) -> [[String]] {
+        stride(from: 0, to: keys.count, by: maxKeysPerDeleteRequest).map { start in
+            Array(keys[start..<min(start + maxKeysPerDeleteRequest, keys.count)])
+        }
+    }
+
+    /// Remoção em lotes de até 1000 chaves — lista vazia devolve sem chamada de rede (o `destroy`
+    /// de um recado sem fotos, plano 02-01, já depende deste comportamento contra o
+    /// `NoopObjectStorageClient`). Com `quiet: true` a resposta só lista as falhas por chave, que
+    /// a S3 devolve sem lançar: qualquer falha vira `ObjectStorageDeleteError` (só a contagem).
+    /// Apagar chave que já não existe é sucesso na S3.
     func deleteObjects(keys: [String]) async throws {
-        guard !keys.isEmpty else { return }
-        let objects = keys.map { S3.ObjectIdentifier(key: $0) }
-        _ = try await s3.deleteObjects(bucket: bucketName, delete: S3.Delete(objects: objects))
+        var failedCount = 0
+        for batch in Self.deleteBatches(keys) {
+            let objects = batch.map { S3.ObjectIdentifier(key: $0) }
+            let output = try await s3.deleteObjects(
+                bucket: bucketName,
+                delete: S3.Delete(objects: objects, quiet: true)
+            )
+            failedCount += output.errors?.count ?? 0
+        }
+        if failedCount > 0 {
+            throw ObjectStorageDeleteError(failedCount: failedCount)
+        }
     }
 
     /// Mesmo `HEAD` de `objectExists`, mas devolvendo `Content-Type`/`Content-Length` reais em
