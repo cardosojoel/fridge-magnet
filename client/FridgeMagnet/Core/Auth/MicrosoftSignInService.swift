@@ -137,9 +137,24 @@ struct MSALIdentityClient: MicrosoftIdentityClient {
     /// O app nunca usa o cache do MSAL (o id_token vale uma troca só), então toda conta que
     /// estiver lá é sobra: apaga todas as que o SDK lista para este client ID.
     func removeAllCachedAccounts() throws {
-        for account in try application.allAccounts() {
+        try Self.removeEach(of: application.allAccounts()) { account in
             try application.remove(account)
         }
+    }
+
+    /// Tenta remover cada conta, mesmo depois de uma falha: uma conta que o SDK não conseguiu
+    /// apagar não pode deixar as seguintes, com os tokens delas, no aparelho. A primeira falha
+    /// sobe no fim, para quem chamou saber que sobrou alguma coisa.
+    static func removeEach<Account>(of accounts: [Account], using remove: (Account) throws -> Void) throws {
+        var firstFailure: Error?
+        for account in accounts {
+            do {
+                try remove(account)
+            } catch {
+                if firstFailure == nil { firstFailure = error }
+            }
+        }
+        if let firstFailure { throw firstFailure }
     }
 
     private static func mapResult(

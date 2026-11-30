@@ -99,6 +99,29 @@ final class MicrosoftSignInServiceTests: XCTestCase {
         XCTAssertEqual(sdk.removeAllCalls, 2, "tenta esvaziar antes e depois do fluxo")
     }
 
+    /// O adaptador real apaga conta por conta com `removeEach`. Uma falha no meio não pode
+    /// deixar as contas seguintes no aparelho, e a primeira falha é a que sobe.
+    func testRemovingCachedAccountsTriesEveryAccountAndRethrowsTheFirstFailure() {
+        struct RemovalFailure: Error, Equatable { let account: String }
+        var attempted: [String] = []
+
+        XCTAssertThrowsError(
+            try MSALIdentityClient.removeEach(of: ["conta-a", "conta-b", "conta-c", "conta-d"]) { account in
+                attempted.append(account)
+                if account == "conta-b" || account == "conta-c" { throw RemovalFailure(account: account) }
+            }
+        ) { error in
+            XCTAssertEqual(error as? RemovalFailure, RemovalFailure(account: "conta-b"), "a primeira falha é a que sobe")
+        }
+        XCTAssertEqual(attempted, ["conta-a", "conta-b", "conta-c", "conta-d"], "uma falha não para a limpeza das outras contas")
+    }
+
+    func testRemovingCachedAccountsWithoutFailureDoesNotThrow() {
+        var attempted: [String] = []
+        XCTAssertNoThrow(try MSALIdentityClient.removeEach(of: ["conta-a", "conta-b"]) { attempted.append($0) })
+        XCTAssertEqual(attempted, ["conta-a", "conta-b"])
+    }
+
     /// Sem client ID a fábrica não cria cliente, então não existe fluxo a abrir: o teste
     /// confere só que o erro chega como `configurationFailure` (standby de OAuth, F1-01).
     func testMissingConfigurationIsReportedAsConfigurationFailure() async {
