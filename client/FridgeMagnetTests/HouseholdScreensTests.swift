@@ -9,6 +9,9 @@ final class HouseholdScreensTests: XCTestCase {
     func testScreensBuild() {
         _ = HouseholdView()
         _ = InviteSheet()
-        _ = NotificationPrimerView(pushRegistrationService: PushRegistrationService(apiClient: APIClient()))
+        // APIClient de teste, com coordenador próprio: `APIClient()` registraria o aviso de
+        // sessão encerrada no coordenador do app hospedeiro.
+        let apiClient = APIClient(transport: PushTestTransport(), baseURL: URL(string: "http://test.local")!)
+        _ = NotificationPrimerView(pushRegistrationService: PushRegistrationService(apiClient: apiClient))
     }
 }
