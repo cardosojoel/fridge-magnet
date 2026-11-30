@@ -71,18 +71,31 @@ enum TestSupport {
         return value
     }
 
+    /// Porta do Postgres local de teste. O padrão é 5432 (o de `scripts/dev-db.sh`); quando essa
+    /// porta está ocupada por outro serviço, `FRIDGEMAGNET_TEST_DB_PORT` aponta os testes para um
+    /// Postgres em outra porta, sem mexer no que já está rodando na máquina.
+    static var dbPort: Int {
+        guard let raw = ProcessInfo.processInfo.environment["FRIDGEMAGNET_TEST_DB_PORT"], !raw.isEmpty else {
+            return 5432
+        }
+        guard let port = Int(raw), (1...65535).contains(port) else {
+            fatalError("FRIDGEMAGNET_TEST_DB_PORT inválida: use um número de porta entre 1 e 65535")
+        }
+        return port
+    }
+
     /// Sobe uma `Application` de teste completa: registra o `Client` falso de JWKS, roda
     /// `configure(_:)` (bancos, migrations, chave JWT efêmera, provedores, rotas) e limpa
     /// as tabelas de identidade para isolar este teste dos anteriores.
     static func makeApp() async throws -> Application {
         setenv(
             "DATABASE_URL",
-            "postgres://fridgemagnet_app:\(dbPassword("FRIDGEMAGNET_APP_PASSWORD"))@127.0.0.1:5432/fridgemagnet_test?sslmode=disable",
+            "postgres://fridgemagnet_app:\(dbPassword("FRIDGEMAGNET_APP_PASSWORD"))@127.0.0.1:\(dbPort)/fridgemagnet_test?sslmode=disable",
             1
         )
         setenv(
             "DATABASE_OWNER_URL",
-            "postgres://fridgemagnet_owner:\(dbPassword("FRIDGEMAGNET_OWNER_PASSWORD"))@127.0.0.1:5432/fridgemagnet_test?sslmode=disable",
+            "postgres://fridgemagnet_owner:\(dbPassword("FRIDGEMAGNET_OWNER_PASSWORD"))@127.0.0.1:\(dbPort)/fridgemagnet_test?sslmode=disable",
             1
         )
         setenv("APPLE_AUDIENCE", testAppleAudience, 1)
@@ -244,7 +257,7 @@ enum TestSupport {
         _ body: @escaping @Sendable (any SQLDatabase) async throws -> T
     ) async throws -> T {
         let appPassword = dbPassword("FRIDGEMAGNET_APP_PASSWORD")
-        let dsn = "postgres://fridgemagnet_app:\(appPassword)@127.0.0.1:5432/fridgemagnet_test?sslmode=disable"
+        let dsn = "postgres://fridgemagnet_app:\(appPassword)@127.0.0.1:\(dbPort)/fridgemagnet_test?sslmode=disable"
         app.databases.use(try .postgres(url: dsn), as: .appRoleTestConnection)
 
         return try await app.db(.appRoleTestConnection).transaction { transactionDB in
