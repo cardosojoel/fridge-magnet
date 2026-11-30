@@ -12,8 +12,8 @@ import Vapor
 /// ainda não tem casa (ou está prestes a ganhar uma), então gerenciam sua própria
 /// transação/contexto RLS em vez de depender de um contexto que, por definição, ainda não
 /// existe. Toda outra rota deste controller já pressupõe uma casa e roda atrás de
-/// `HouseholdContextMiddleware`; as quatro rotas admin-only (criar/listar convite, trocar
-/// papel de membro) rodam também atrás de `RequireRoleMiddleware([.admin])`.
+/// `HouseholdContextMiddleware`; as rotas admin-only (criar, listar e revogar convite; trocar
+/// papel e remover membro) rodam também atrás de `RequireRoleMiddleware([.admin])`.
 struct HouseholdController: RouteCollection {
     /// Hard cap do nome da casa — 01-UI-SPEC.md, vale independentemente do que o cliente
     /// permita digitar.
@@ -48,6 +48,7 @@ struct HouseholdController: RouteCollection {
         let adminScoped = scoped.grouped(RequireRoleMiddleware([.admin]))
         adminScoped.post("current", "invites", use: createInvite)
         adminScoped.get("current", "invites", use: listInvites)
+        adminScoped.delete("current", "invites", use: revokeInvites)
         adminScoped.patch("current", "members", ":memberID", "role", use: updateMemberRole)
         adminScoped.delete("current", "members", ":memberID", use: removeMember)
     }
@@ -143,6 +144,33 @@ struct HouseholdController: RouteCollection {
         }
         let user = try req.auth.require(User.self)
         let userID = try user.requireID()
+        guard let sql = req.scopedDB as? SQLDatabase else {
+            fatalError("HouseholdController.createInvite exige um SQLDatabase (FluentSQL escape hatch)")
+        }
+
+        // A6: mesmo lock de `join`, `removeMember`, `revokeInvites` e `updateMemberRole`,
+        // segurado até o commit da transação do middleware. O middleware leu a filiação e o
+        // papel de quem pede ANTES deste ponto. Se outro admin o removeu (ou rebaixou)
+        // enquanto este pedido esperava, a revogação de `removeMember` já foi confirmada sem
+        // alcançar este convite, que ainda não existia, e quem foi removido sairia com um
+        // código vivo. Por isso a linha é lida de novo aqui, já com o lock: comando novo,
+        // retrato novo em READ COMMITTED, sob a RLS. Se a remoção ainda não pegou o lock, este
+        // INSERT é confirmado antes e o UPDATE dela o alcança.
+        guard try await Self.lockHouseholdRow(householdID: context.householdID, on: sql) != nil else {
+            throw Abort(.internalServerError)
+        }
+        let stillAdmin = try await HouseholdMember.query(on: req.scopedDB)
+            .filter(\.$household.$id == context.householdID)
+            .filter(\.$user.$id == userID)
+            .filter(\.$role == MemberRole.admin.rawValue)
+            .first()
+        guard stillAdmin != nil else {
+            return try Self.errorResponse(
+                code: .forbidden,
+                message: "Você não tem permissão para esta ação.",
+                status: .forbidden
+            )
+        }
 
         let expiresAt = Date().addingTimeInterval(Self.inviteLifetime)
 
@@ -191,6 +219,51 @@ struct HouseholdController: RouteCollection {
             InviteDTO(code: invite.code, url: "fridgemagnet://join/\(invite.code)", expiresAt: invite.expiresAt)
         }
         return try Self.jsonResponse(dtos, status: .ok)
+    }
+
+    // MARK: DELETE /api/v1/households/current/invites
+
+    /// Admin-only (A6) — invalida todo convite ainda não revogado da casa, de qualquer admin
+    /// que o tenha criado. Sem corpo e sem alvo de propósito: nenhum código viaja na URL (o
+    /// log de acesso registra o caminho), e a folha do cliente mostra um código por vez, então
+    /// "trocar o código" é revogar todos e criar um; o app pede confirmação antes. Idempotente:
+    /// sem convite vivo, 204 do mesmo jeito.
+    @Sendable
+    func revokeInvites(req: Request) async throws -> Response {
+        guard let context = req.householdContext else {
+            throw Abort(.forbidden)
+        }
+        guard let sql = req.scopedDB as? SQLDatabase else {
+            fatalError("HouseholdController.revokeInvites exige um SQLDatabase (FluentSQL escape hatch)")
+        }
+
+        // Mesmo lock de `join`, segurado até o commit da transação do middleware. Um `join`
+        // que já passou pela primeira leitura do código ou termina antes desta revogação, ou
+        // espera o lock e enxerga `revoked_at` na segunda leitura. Sem ele, o admin recebe 204
+        // e um `join` em andamento ainda grava depois.
+        guard try await Self.lockHouseholdRow(householdID: context.householdID, on: sql) != nil else {
+            throw Abort(.internalServerError)
+        }
+        try await Self.revokeLiveInvites(householdID: context.householdID, on: req.scopedDB)
+        return Response(status: .noContent)
+    }
+
+    /// `UPDATE household_invites SET revoked_at = agora` em todos os convites não revogados
+    /// da casa, sem filtro por quem os criou, sob a policy `household_isolation` (o papel de
+    /// runtime não é dono da tabela). Usado pela rota acima e por `removeMember`, na transação
+    /// do `HouseholdContextMiddleware`. Fica `static` sem `private`, como
+    /// `wouldLeaveHouseholdWithoutAdmin`, para qualquer outro caminho que precise invalidar os
+    /// convites da casa usar esta função, nunca uma cópia. Quem chama precisa já segurar
+    /// `lockHouseholdRow` na mesma transação: é o que ordena a revogação com um `join` ou um
+    /// `createInvite` concorrente. Como `lockHouseholdRow` é `private`, isso só se cumpre
+    /// dentro deste tipo (por exemplo, em `leaveHousehold`); chamar daqui de fora sem o lock
+    /// reabre a corrida.
+    static func revokeLiveInvites(householdID: UUID, on database: any Database) async throws {
+        try await HouseholdInvite.query(on: database)
+            .filter(\.$household.$id == householdID)
+            .filter(\.$revokedAt == nil)
+            .set(\.$revokedAt, to: Date())
+            .update()
     }
 
     // MARK: POST /api/v1/households/join
@@ -271,6 +344,20 @@ struct HouseholdController: RouteCollection {
             // transação que segura este lock.
             guard try await Self.lockHouseholdRow(householdID: householdID, on: sql) != nil else {
                 throw Abort(.internalServerError)
+            }
+
+            // A6: segunda leitura do convite, já com o lock da casa. O Postgres está em READ
+            // COMMITTED: cada comando enxerga o que foi confirmado antes dele começar.
+            // `removeMember` e `revokeInvites` revogam segurando este mesmo lock até o commit,
+            // então uma revogação que terminou enquanto este `join` esperava aparece aqui. Sem
+            // isto, quem passou pela primeira leitura antes da revogação (inclusive o membro que
+            // acabou de ser removido) entraria com o código já revogado.
+            guard try await Self.resolveInviteHouseholdID(code: normalizedCode, on: sql) == householdID else {
+                return try Self.errorResponse(
+                    code: .inviteExpired,
+                    message: "Este convite expirou.",
+                    status: .gone
+                )
             }
 
             let memberCount = try await HouseholdMember.query(on: transactionDB)
@@ -483,6 +570,12 @@ struct HouseholdController: RouteCollection {
             .filter(\.$user.$id == member.$user.id)
             .filter(\.$household.$id == context.householdID)
             .delete()
+        // A6: o removido não pode voltar pelo mesmo código. Revoga todo convite vivo da casa,
+        // de qualquer admin, na mesma transação e ainda sob o lock da casa pego acima — se a
+        // revogação falhar, a remoção desfaz junto, e um `join` concorrente só segue depois do
+        // commit, quando a segunda leitura do código já vê `revoked_at`. Sair por conta própria
+        // (`leaveHousehold`) não revoga: quem sai escolheu sair.
+        try await Self.revokeLiveInvites(householdID: context.householdID, on: req.scopedDB)
         return Response(status: .noContent)
     }
 

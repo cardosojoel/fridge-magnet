@@ -28,9 +28,8 @@ final class HouseholdInvite: Model, @unchecked Sendable {
     @Field(key: "expires_at")
     var expiresAt: Date
 
-    /// `nil` enquanto o convite está ativo. Revogação explícita fica fora do escopo desta
-    /// fatia (nenhuma rota deste plano a expõe) — o campo já existe no schema para quando
-    /// essa rota for adicionada, sem precisar de outra migration.
+    /// `nil` enquanto o convite está ativo. Preenchido por `DELETE /households/current/invites`
+    /// e pela remoção de um membro (A6).
     @OptionalField(key: "revoked_at")
     var revokedAt: Date?
 
