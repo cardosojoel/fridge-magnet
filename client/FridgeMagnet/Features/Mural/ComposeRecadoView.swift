@@ -1,4 +1,5 @@
 import FridgeMagnetShared
+import MaterialDesign
 import PhotosUI
 import SwiftUI
 
@@ -347,6 +348,16 @@ struct ComposeRecadoView: View {
         #endif
     }
 
+    /// Indicador de envio sobre a foto. O estilo circular da raiz pinta o arco com `primary`
+    /// e ignora `.tint`, o que some sobre foto escurecida; por isso o arco vai num disco de
+    /// superfície inversa, com o papel que contrasta com ele em qualquer esquema.
+    private var onPhotoProgress: some View {
+        ProgressView()
+            .progressViewStyle(.mdCircular(indicator: FMProgressRoles.onPhotoDisc.indicator))
+            .padding(MDSpacing.s8)
+            .background(MDRoleStyle(FMProgressRoles.onPhotoDisc.background), in: Circle())
+    }
+
     /// Os quatro estados de envio por foto, preservados verbatim como sobreposição da página
     /// do carrossel (antes, da miniatura): `pending`/`uploading` escurecem e mostram
     /// progresso — o mesmo desenho nos dois, em ramos separados de propósito, um por estado
@@ -358,12 +369,10 @@ struct ComposeRecadoView: View {
         switch photo.uploadState {
         case .pending:
             Color.black.opacity(0.35)
-            ProgressView()
-                .tint(.white)
+            onPhotoProgress
         case .uploading:
             Color.black.opacity(0.35)
-            ProgressView()
-                .tint(.white)
+            onPhotoProgress
         case .failed:
             Color.black.opacity(0.35)
             Button {

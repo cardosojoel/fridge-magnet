@@ -1,5 +1,6 @@
 import AuthenticationServices
 import FridgeMagnetShared
+import MaterialDesign
 import SwiftUI
 
 /// Tela de login. D-01: a ordem dos três botões é sempre Apple, Google, Microsoft — Apple
@@ -77,6 +78,7 @@ struct LoginView: View {
     private var appleRow: some View {
         if viewModel.isInProgress(.apple) {
             ProgressView()
+                .progressViewStyle(.mdCircular(indicator: FMProgressRoles.onAppleButton))
                 .frame(maxWidth: .infinity, minHeight: FMLayout.minTapTarget)
                 .background(colorScheme == .dark ? Color.white : Color.black, in: FMLayout.controlShape)
         } else {
@@ -111,6 +113,7 @@ struct LoginView: View {
         } label: {
             if viewModel.isInProgress(.google) {
                 ProgressView()
+                    .progressViewStyle(.mdCircular(indicator: FMProgressRoles.onAccentButton.indicator))
             } else {
                 Text(FMCopy.loginContinueWithGoogle)
             }
@@ -125,6 +128,7 @@ struct LoginView: View {
         } label: {
             if viewModel.isInProgress(.microsoft) {
                 ProgressView()
+                    .progressViewStyle(.mdCircular(indicator: FMProgressRoles.onAccentButton.indicator))
             } else {
                 Text(FMCopy.loginContinueWithMicrosoft)
             }

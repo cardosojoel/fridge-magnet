@@ -1,0 +1,47 @@
+import XCTest
+import MaterialDesign
+@testable import FridgeMagnet
+
+@MainActor
+final class FMProgressRolesTests: XCTestCase {
+    private let allSchemes: [MDColorScheme] = [MDTheme.blue, MDTheme.pink].flatMap { theme in
+        [false, true].flatMap { dark in
+            [false, true].map { MDColorScheme.resolve(theme: theme, dark: dark, highContrast: $0) }
+        }
+    }
+
+    /// Elemento gráfico precisa de 3:1 contra o fundo (WCAG 1.4.11).
+    private func assertContrast(_ indicator: MDColorRole, on background: MDColorRole, _ label: String) {
+        for scheme in allSchemes {
+            XCTAssertGreaterThanOrEqual(
+                MDContrast.ratio(scheme[indicator], scheme[background]), MDContrast.controlOutlineMinimum, label)
+        }
+    }
+
+    func testPhotoDiscIndicatorContrastsWithDiscInEveryScheme() {
+        assertContrast(FMProgressRoles.onPhotoDisc.indicator, on: FMProgressRoles.onPhotoDisc.background, "disco sobre foto")
+    }
+
+    func testAccentButtonIndicatorContrastsWithButtonInEveryScheme() {
+        assertContrast(FMProgressRoles.onAccentButton.indicator, on: FMProgressRoles.onAccentButton.background, "botão de cor cheia")
+    }
+
+    func testAppleButtonIndicatorContrastsWithBlackAndWhiteButton() {
+        // Botão da Apple: preto no esquema claro, branco no escuro.
+        for theme in [MDTheme.blue, MDTheme.pink] {
+            let light = MDColorScheme.resolve(theme: theme, dark: false, highContrast: false)
+            let dark = MDColorScheme.resolve(theme: theme, dark: true, highContrast: false)
+            XCTAssertGreaterThanOrEqual(MDContrast.ratio(light[FMProgressRoles.onAppleButton], 0x000000), MDContrast.controlOutlineMinimum)
+            XCTAssertGreaterThanOrEqual(MDContrast.ratio(dark[FMProgressRoles.onAppleButton], 0xFFFFFF), MDContrast.controlOutlineMinimum)
+        }
+    }
+
+    /// Prova da regressão: o padrão da raiz (`primary`) não contrasta com o disco inverso
+    /// em algum esquema, que é o motivo de cada lugar escolher o seu papel.
+    func testRootDefaultRoleWouldNotContrastWithPhotoDisc() {
+        let failing = allSchemes.filter {
+            MDContrast.ratio($0[MDCircularProgressMetrics.indicator], $0[FMProgressRoles.onPhotoDisc.background]) < MDContrast.controlOutlineMinimum
+        }
+        XCTAssertFalse(failing.isEmpty)
+    }
+}
