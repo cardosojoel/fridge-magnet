@@ -54,7 +54,7 @@ func close(_ a: ClosedRange<Double>?, _ b: ClosedRange<Double>?) -> Bool {
             #expect(o >= 0.38 - 1e-9 && o <= 1 + 1e-9)
         }
     }
-    @Test func circularIndicatorRoleDefaultsToPrimaryAndCanBeChosen() {
+    @MainActor @Test func circularIndicatorRoleDefaultsToPrimaryAndCanBeChosen() {
         #expect(MDCircularProgressStyle().indicator == .primary)
         let style: MDCircularProgressStyle = .mdCircular
         #expect(style.indicator == MDCircularProgressMetrics.indicator)
