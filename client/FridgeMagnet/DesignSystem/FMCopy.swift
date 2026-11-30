@@ -126,6 +126,14 @@ enum FMCopy {
     static let householdLeaveConfirmMessage = "Sair da casa? Você perde acesso aos recados, agenda e remédios dessa casa até ser convidado de novo."
     static let householdLeaveConfirmButton = "Sair"
 
+    /// "Sair da conta" da aba Casa e da tela de quem ainda não tem casa (achado A2 do code
+    /// review de 06/11/2026; as duas telas são decisão do Joel de 29/11/2026). Rótulo da ação,
+    /// título do diálogo, mensagem e botão de confirmar. Texto decidido pelo planejador; o
+    /// Joel pode trocar.
+    static let sessionSignOutLabel = "Sair da conta"
+    static let sessionSignOutConfirmMessage = "Sair da conta neste aparelho? Os avisos e lembretes da sua conta deixam de aparecer aqui até você entrar de novo."
+    static let sessionSignOutConfirmButton = "Sair da conta"
+
     /// Rótulo curto da ação de remover — usado no `swipeActions`/`contextMenu` da linha (o
     /// nome já está na própria linha, não precisa repetir ali) e como botão de confirmação do
     /// diálogo (01-UI-SPEC.md, "Confirm: 'Remover'").

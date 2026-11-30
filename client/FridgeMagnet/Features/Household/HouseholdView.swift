@@ -21,11 +21,16 @@ import SwiftUI
 /// (`.listRowSeparator`/`.listRowBackground`), para manter a estrutura estabelecida pelos
 /// planos 01-07/01-09. Na raiz, a barra superior é a `MDTopAppBar` (a barra do sistema fica
 /// escondida só aqui, no iOS).
+///
+/// Sair da conta (achado A2): linha neutra logo depois de Sair da casa, com o mesmo diálogo da
+/// tela sem casa (`signOutConfirmation`); quem decide o fim da sessão é o servidor
+/// (`SessionStore.signOut`).
 struct HouseholdView: View {
     @Environment(SessionStore.self) private var sessionStore
     @State private var viewModel = HouseholdViewModel()
     @State private var isInviteSheetPresented = false
     @State private var isLeaveConfirmationPresented = false
+    @State private var isSignOutConfirmationPresented = false
     @State private var memberPendingRemoval: MemberDTO?
     @State private var isEditNamePresented = false
     @State private var editNameDraft = ""
@@ -85,6 +90,18 @@ struct HouseholdView: View {
                     .foregroundStyle(.md(.error))
             }
             .plainRow()
+
+            // "Sair da conta" (achado A2): linha neutra, para qualquer papel, logo depois de
+            // "Sair da casa". Sem `role: .destructive` — não é apagar nada, é encerrar a
+            // sessão neste aparelho.
+            Button {
+                isSignOutConfirmationPresented = true
+            } label: {
+                Text(FMCopy.sessionSignOutLabel)
+                    .mdTypography(.labelLarge)
+                    .foregroundStyle(.md(.primary))
+            }
+            .plainRow()
             }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
@@ -120,6 +137,9 @@ struct HouseholdView: View {
             Button(FMCopy.cancelButtonLabel, role: .cancel) {}
         } message: {
             Text(FMCopy.householdLeaveConfirmMessage)
+        }
+        .signOutConfirmation(isPresented: $isSignOutConfirmationPresented) {
+            Task { await sessionStore.signOut() }
         }
         .confirmationDialog(
             FMCopy.householdRemoveActionLabel,
