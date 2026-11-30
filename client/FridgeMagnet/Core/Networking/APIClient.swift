@@ -177,6 +177,17 @@ actor APIClient {
         return try Self.decode([InviteDTO].self, from: data)
     }
 
+    /// `DELETE /api/v1/households/current/invites` — só admin no servidor; invalida todos os
+    /// códigos vivos da casa. 204 sem corpo; qualquer outro status vira erro tipado.
+    func revokeInvites() async throws {
+        let (data, response) = try await send(
+            path: "api/v1/households/current/invites", method: "DELETE", body: nil, requiresAuth: true
+        )
+        guard response.statusCode == 204 else {
+            throw Self.typedError(from: data, fallbackStatus: response.statusCode)
+        }
+    }
+
     /// `POST /api/v1/households/join` (plano 01-06) — mapeia `APIErrorResponse.code` para
     /// `APIClientError.apiError`, nunca deixa a UI ler a `message` do servidor: uma mudança
     /// de texto no backend não pode alterar comportamento no cliente (T-09-04).

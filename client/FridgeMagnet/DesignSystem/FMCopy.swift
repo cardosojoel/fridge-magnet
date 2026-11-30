@@ -99,6 +99,15 @@ enum FMCopy {
     static let inviteSheetHeading = "Convide sua família"
     static let inviteSheetShareCTA = "Compartilhar"
     static let inviteSheetLoadErrorMessage = "Não foi possível gerar o convite."
+    /// "Gerar novo código" revoga todos os códigos vivos da casa, inclusive os que outro
+    /// admin já enviou, e só age depois da confirmação (decisão do Joel de 29/11/2026). O
+    /// rodapé e a mensagem do diálogo dizem isso com todas as letras, na forma condicional:
+    /// embaixo do botão a frase fica sempre visível e não pode parecer que o código da tela
+    /// já morreu. `inviteSheetReplaceErrorMessage` só aparece quando a revogação falhou; se
+    /// ela passou e a criação falhou, a folha usa `inviteSheetLoadErrorMessage`.
+    static let inviteSheetReplaceCTA = "Gerar novo código"
+    static let inviteSheetReplaceFootnote = "Ao gerar um novo código, todos os códigos de convite da casa deixam de funcionar, inclusive os que já foram enviados."
+    static let inviteSheetReplaceErrorMessage = "Não foi possível trocar o código."
     /// Não faz parte do Copywriting Contract (nenhuma linha fixa a redação de expiração) —
     /// cópia adotada até uma fase futura de marketing/copy a revisar, mesmo raciocínio já
     /// documentado para `FMCopy.appName`/`loginTagline`.
@@ -140,9 +149,10 @@ enum FMCopy {
     static let householdRemoveActionLabel = "Remover"
     static let householdRemoveConfirmButton = "Remover"
     /// String exata do Copywriting Contract, com o nome interpolado (linha "Destructive —
-    /// 'Remover membro' (admin only)").
+    /// 'Remover membro' (admin only)"). A última frase avisa que a remoção revoga todos os
+    /// convites vivos da casa (decisão do Joel de 29/11/2026, item 6).
     static func householdRemoveConfirmMessage(_ name: String) -> String {
-        "Remover \(name) da casa? Essa pessoa perde acesso imediatamente e precisa de um novo convite pra voltar."
+        "Remover \(name) da casa? Essa pessoa perde acesso imediatamente e precisa de um novo convite pra voltar. Os códigos de convite da casa também deixam de funcionar."
     }
 
     /// String exata do Copywriting Contract (linha "Destructive — last-admin block") —
