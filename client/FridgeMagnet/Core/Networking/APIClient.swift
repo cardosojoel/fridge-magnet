@@ -465,9 +465,11 @@ actor APIClient {
     /// lido antes de apagar e o token de push deste aparelho, quando há um, para o servidor
     /// parar de mandar avisos da conta que saiu. Devolve a chamada em andamento (nula quando
     /// não havia sessão salva) para quem quiser esperar por ela; falha de rede é ignorada.
+    /// Ler e apagar é uma operação só (`take`): uma renovação de outra tela que responda no
+    /// meio não deixa o par dela guardado, e a renovação que responder depois descarta o par
+    /// (`doRefresh`).
     func beginLogout(apnsToken: String? = nil) -> Task<Void, Never>? {
-        guard let pair = KeychainTokenStore.read() else { return nil }
-        KeychainTokenStore.delete()
+        guard let pair = KeychainTokenStore.take() else { return nil }
         let body = try? Self.encoder.encode(LogoutRequest(refreshToken: pair.refreshToken, apnsToken: apnsToken))
         return Task {
             _ = try? await self.send(path: "api/v1/auth/logout", method: "POST", body: body, requiresAuth: false)
@@ -530,19 +532,42 @@ actor APIClient {
         let body = try Self.encoder.encode(RefreshRequest(refreshToken: current.refreshToken))
         let request = Self.buildRequest(baseURL: baseURL, path: "api/v1/auth/refresh", method: "POST", body: body, accessToken: nil)
         let (data, response) = try await transport.send(request)
+        // Enquanto a resposta vinha, a pessoa pode ter saído da conta ou entrado de novo, em
+        // qualquer instância de `APIClient` (todas usam a mesma sessão guardada). Por isso a
+        // renovação só grava ou apaga se a sessão guardada ainda for a que ela apresentou,
+        // numa comparação e gravação sem espera no meio (`KeychainTokenStore`). Se mudou, a
+        // requisição que esperava termina como sessão encerrada e a sessão nova fica como
+        // está.
         guard response.statusCode == 200 else {
             // SessionService (01-04) colapsa token inexistente/expirado/revogado no mesmo
             // 401 — não há motivo para diferenciar aqui. Qualquer resposta que não seja 200
-            // significa "esta sessão acabou": apaga o Keychain e avisa quem está observando.
-            KeychainTokenStore.delete()
-            await onSessionExpired?()
+            // significa "esta sessão acabou": apaga o Keychain e avisa quem está observando,
+            // mas só se ela ainda for a guardada; a recusa de uma sessão que já saiu não
+            // derruba a que entrou depois.
+            if KeychainTokenStore.delete(ifRefreshTokenIs: current.refreshToken) {
+                await onSessionExpired?()
+            }
             throw APIClientError.sessionExpired
         }
         let session = try Self.decode(SessionResponse.self, from: data)
         let pair = TokenPair(accessToken: session.accessToken, refreshToken: session.refreshToken)
-        KeychainTokenStore.save(pair)
+        guard KeychainTokenStore.replace(ifRefreshTokenIs: current.refreshToken, with: pair) else {
+            revokeDiscardedSession(pair)
+            throw APIClientError.sessionExpired
+        }
         await onSessionEstablished?()
         return pair
+    }
+
+    /// O servidor emitiu um par que o aparelho não vai guardar (a sessão mudou durante a
+    /// renovação): pede que ele seja revogado, para não ficar sessão viva sem dono. Melhor
+    /// esforço e sem ninguém esperar; sem o token de push, porque o aparelho não é desta
+    /// sessão.
+    private func revokeDiscardedSession(_ pair: TokenPair) {
+        let body = try? Self.encoder.encode(LogoutRequest(refreshToken: pair.refreshToken))
+        Task {
+            _ = try? await self.send(path: "api/v1/auth/logout", method: "POST", body: body, requiresAuth: false)
+        }
     }
 
     private static func buildRequest(
