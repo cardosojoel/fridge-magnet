@@ -186,6 +186,10 @@ final class RecadoReminderScheduler {
     /// extração de valores primitivos da resposta acontece antes do salto pro MainActor).
     nonisolated static let userInfoRecadoIDKey = "recadoID"
     nonisolated static let userInfoEventAtKey = "eventAt"
+    /// Nome de exibição do autor: com ele o adiar monta o título genérico de novo, em vez de
+    /// copiar o título da notificação entregue (que, nos lembretes da versão antiga, levava
+    /// trecho do recado).
+    nonisolated static let userInfoAuthorNameKey = "authorName"
 
     // MARK: - Dependências
 
@@ -332,15 +336,60 @@ final class RecadoReminderScheduler {
         identifier.hasPrefix("recado-") && identifier.hasSuffix("-reminder")
     }
 
+    // MARK: - Lembretes antigos (A15)
+
+    /// Troca o título dos lembretes de recado já pendentes que ainda levam trecho do recado
+    /// (agendados pela versão antiga) pelo título genérico, mantendo identificador, gatilho,
+    /// corpo, som, categoria, nível e `userInfo`. Chamada no lançamento do app. Nunca pede
+    /// permissão.
+    ///
+    /// Os adiados (gatilho por intervalo, até 20 min) ficam de fora de propósito: recriar o
+    /// gatilho reiniciaria a contagem.
+    func rewritePendingReminderTitles() async {
+        let pending = await center.listPendingRequests()
+        for request in pending {
+            guard Self.isReminderIdentifier(request.identifier),
+                  let trigger = request.trigger as? UNCalendarNotificationTrigger else { continue }
+            let oldTitle = request.content.title
+            let author = request.content.userInfo[Self.userInfoAuthorNameKey] as? String
+            let genericTitle = FMCopy.muralReminderNotificationTitle(autor: author)
+            guard oldTitle != genericTitle else { continue }
+
+            // Relê antes de regravar: no lançamento, a limpeza da conta, o cancelamento e a
+            // reconciliação rodam junto, e regravar o pedido lido antes ressuscitaria um
+            // lembrete tirado ou voltaria ao horário antigo. Entre esta releitura e o
+            // agendamento não há outro `await`.
+            let current = await center.listPendingRequests()
+            guard let fresh = current.first(where: { $0.identifier == request.identifier }),
+                  let freshTrigger = fresh.trigger as? UNCalendarNotificationTrigger,
+                  freshTrigger.dateComponents == trigger.dateComponents,
+                  fresh.content.title == oldTitle,
+                  let content = fresh.content.mutableCopy() as? UNMutableNotificationContent else { continue }
+            content.title = genericTitle
+            let replacement = UNNotificationRequest(
+                identifier: fresh.identifier,
+                content: content,
+                trigger: freshTrigger
+            )
+            do {
+                try await center.scheduleRequest(replacement)
+            } catch {
+                // Registrar e seguir — nenhum caminho de notificação derruba o app.
+            }
+        }
+    }
+
     // MARK: - Resposta de ação (adiar)
 
     /// Trata a resposta a uma ação do banner. Só a lista fechada de adiar tem efeito:
     /// qualquer outro identificador — inclusive o de toque padrão do sistema e um
     /// identificador forjado por um build alterado (T-02-89) — é ignorado sem agendar
     /// nem remover nada. Adiar reagenda sob o **mesmo** identificador, com disparo por
-    /// intervalo a partir de AGORA (nunca do disparo original), preservando o título
-    /// recebido e trocando o corpo pela variante de adiado; a categoria continua a
-    /// mesma, então adiar de novo continua possível — cada vez a partir de agora.
+    /// intervalo a partir de AGORA (nunca do disparo original), montando o título genérico de
+    /// novo a partir do nome do autor (o título entregue não é reaproveitado: ele pode ser de
+    /// um lembrete antigo com trecho do recado) e trocando o corpo pela variante de adiado;
+    /// a categoria continua a mesma, então adiar de novo continua possível — cada vez a
+    /// partir de agora.
     ///
     /// Recebe pedaços primitivos (e não `UNNotificationResponse`) de propósito: uma
     /// resposta real não é construível em teste unitário, e o delegate de app extrai
@@ -348,7 +397,7 @@ final class RecadoReminderScheduler {
     func handleActionResponse(
         actionIdentifier: String,
         requestIdentifier: String,
-        title: String,
+        authorName: String?,
         recadoID: String?,
         eventAtSeconds: TimeInterval?
     ) async {
@@ -358,7 +407,7 @@ final class RecadoReminderScheduler {
         guard let recadoID, let eventAtSeconds else { return }
 
         let content = UNMutableNotificationContent()
-        content.title = title
+        content.title = FMCopy.muralReminderNotificationTitle(autor: authorName)
         content.body = FMCopy.muralReminderSnoozedNotificationBody(
             eventAt: Date(timeIntervalSince1970: eventAtSeconds)
         )
@@ -369,6 +418,7 @@ final class RecadoReminderScheduler {
             Self.userInfoRecadoIDKey: recadoID,
             Self.userInfoEventAtKey: eventAtSeconds,
         ]
+        if let authorName { content.userInfo[Self.userInfoAuthorNameKey] = authorName }
 
         let trigger = UNTimeIntervalNotificationTrigger(
             timeInterval: TimeInterval(minutes) * 60,
@@ -414,10 +464,7 @@ final class RecadoReminderScheduler {
         identifier: String
     ) async {
         let content = UNMutableNotificationContent()
-        content.title = FMCopy.muralReminderNotificationTitle(
-            text: recado.text,
-            autor: recado.authorDisplayName
-        )
+        content.title = FMCopy.muralReminderNotificationTitle(autor: recado.authorDisplayName)
         content.body = FMCopy.muralReminderNotificationBody(eventAt: eventAt, offset: offset)
         content.sound = .default
         content.categoryIdentifier = Self.categoryIdentifier
@@ -426,6 +473,7 @@ final class RecadoReminderScheduler {
             Self.userInfoRecadoIDKey: recado.id.uuidString,
             Self.userInfoEventAtKey: eventAt.timeIntervalSince1970,
         ]
+        if let authorName = recado.authorDisplayName { content.userInfo[Self.userInfoAuthorNameKey] = authorName }
 
         let components = Calendar.current.dateComponents(
             [.year, .month, .day, .hour, .minute, .second],

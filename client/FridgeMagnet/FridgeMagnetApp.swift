@@ -50,14 +50,14 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
         // ignorados sem efeito, T-02-89).
         let actionIdentifier = response.actionIdentifier
         let requestIdentifier = response.notification.request.identifier
-        let title = response.notification.request.content.title
         let userInfo = response.notification.request.content.userInfo
+        let authorName = userInfo[RecadoReminderScheduler.userInfoAuthorNameKey] as? String
         let recadoID = userInfo[RecadoReminderScheduler.userInfoRecadoIDKey] as? String
         let eventAtSeconds = userInfo[RecadoReminderScheduler.userInfoEventAtKey] as? TimeInterval
         await reminderScheduler.handleActionResponse(
             actionIdentifier: actionIdentifier,
             requestIdentifier: requestIdentifier,
-            title: title,
+            authorName: authorName,
             recadoID: recadoID,
             eventAtSeconds: eventAtSeconds
         )
@@ -81,6 +81,7 @@ extension AppDelegate: UIApplicationDelegate {
         NotificationAuthorizationGateway.attach(pushRegistrationService)
         UNUserNotificationCenter.current().delegate = self
         reminderScheduler.registerCategories()
+        Task { await reminderScheduler.rewritePendingReminderTitles() }
         Task { await pushRegistrationService.resumePendingRegistrationIfNeeded() }
         return true
     }
@@ -102,6 +103,7 @@ extension AppDelegate: NSApplicationDelegate {
         NotificationAuthorizationGateway.attach(pushRegistrationService)
         UNUserNotificationCenter.current().delegate = self
         reminderScheduler.registerCategories()
+        Task { await reminderScheduler.rewritePendingReminderTitles() }
         Task { await pushRegistrationService.resumePendingRegistrationIfNeeded() }
     }
 

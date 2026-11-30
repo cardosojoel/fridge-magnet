@@ -385,30 +385,13 @@ enum FMCopy {
     // Os identificadores de categoria/ação de notificação NÃO são cópia e vivem em
     // `RecadoReminderScheduler`, nunca aqui.
 
-    /// String exata do Copywriting Contract — Addendum 3 (linha "Notification — title"):
-    /// o texto do recado cortado em ~60 caracteres, com corte em fronteira de palavra e
-    /// reticências; recado só de foto cai em "Recado de {autor}", com a mesma cadeia de
-    /// fallback de nome já usada no app (`householdUnnamedMember`).
-    static func muralReminderNotificationTitle(text: String?, autor: String?) -> String {
-        let trimmed = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return "Recado de \(autor ?? householdUnnamedMember)"
-        }
-        return truncatedAtWordBoundary(trimmed, limit: reminderTitleCharacterLimit)
-    }
-
-    /// ~60 caracteres da linha "Notification — title" — constante nomeada, nunca um
-    /// literal solto na função de corte.
-    private static let reminderTitleCharacterLimit = 60
-
-    /// Corte em fronteira de palavra + "…" — só usado pelo título de notificação acima.
-    private static func truncatedAtWordBoundary(_ text: String, limit: Int) -> String {
-        guard text.count > limit else { return text }
-        let head = String(text.prefix(limit))
-        guard let lastSpace = head.lastIndex(where: \.isWhitespace) else {
-            return head + "…"
-        }
-        return String(head[..<lastSpace]) + "…"
+    /// Título do lembrete: só o nome do autor, nunca um trecho do recado. O texto do recado
+    /// não pode chegar à tela bloqueada (achado A15, decisão do Joel de 29/11/2026). Sem nome
+    /// (ou só espaços), cai na forma sem autor.
+    static func muralReminderNotificationTitle(autor: String?) -> String {
+        let name = (autor ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return "Lembrete de um recado" }
+        return "Lembrete do recado de \(name)"
     }
 
     /// Corpo da notificação por variante de antecedência (linhas "Notification — body"):

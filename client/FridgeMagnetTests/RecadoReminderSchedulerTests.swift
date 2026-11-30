@@ -23,8 +23,17 @@ private final class FakeNotificationCenter: LocalNotificationScheduling {
         pendingRequests.append(request)
     }
 
+    /// Quando preenchida, troca `pendingRequests` depois da primeira listagem: simula uma
+    /// limpeza ou reconciliação que rodou entre a listagem e a regravação.
+    var pendingRequestsAfterFirstList: [UNNotificationRequest]?
+
     func listPendingRequests() async -> [UNNotificationRequest] {
-        pendingRequests
+        let snapshot = pendingRequests
+        if let next = pendingRequestsAfterFirstList {
+            pendingRequests = next
+            pendingRequestsAfterFirstList = nil
+        }
+        return snapshot
     }
 
     func removePending(identifiers: [String]) {
@@ -117,6 +126,26 @@ final class RecadoReminderSchedulerTests: XCTestCase {
         return UNNotificationRequest(identifier: identifier, content: UNMutableNotificationContent(), trigger: trigger)
     }
 
+    private func calendarRequest(
+        identifier: String,
+        title: String,
+        body: String,
+        author: String?,
+        fireDate: Date
+    ) -> UNNotificationRequest {
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.categoryIdentifier = RecadoReminderScheduler.categoryIdentifier
+        if let author { content.userInfo = [RecadoReminderScheduler.userInfoAuthorNameKey: author] }
+        let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: fireDate)
+        return UNNotificationRequest(
+            identifier: identifier,
+            content: content,
+            trigger: UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+        )
+    }
+
     private func fireDate(of request: UNNotificationRequest) -> Date? {
         guard let trigger = request.trigger as? UNCalendarNotificationTrigger else { return nil }
         return Calendar.current.date(from: trigger.dateComponents)
@@ -145,7 +174,7 @@ final class RecadoReminderSchedulerTests: XCTestCase {
             request.content.userInfo[RecadoReminderScheduler.userInfoEventAtKey] as? TimeInterval,
             eventAt.timeIntervalSince1970
         )
-        XCTAssertEqual(request.content.title, FMCopy.muralReminderNotificationTitle(text: recado.text, autor: "Alguém"))
+        XCTAssertEqual(request.content.title, FMCopy.muralReminderNotificationTitle(autor: "Alguém"))
         XCTAssertEqual(
             request.content.body,
             FMCopy.muralReminderNotificationBody(eventAt: eventAt, offset: .fifteenMinutes)
@@ -334,7 +363,7 @@ final class RecadoReminderSchedulerTests: XCTestCase {
         await sut.handleActionResponse(
             actionIdentifier: RecadoReminderScheduler.snoozeActionIdentifier(minutes: 5),
             requestIdentifier: identifier,
-            title: "Consulta no consultório",
+            authorName: "Alguém",
             recadoID: recadoID.uuidString,
             eventAtSeconds: eventAtSeconds
         )
@@ -344,7 +373,8 @@ final class RecadoReminderSchedulerTests: XCTestCase {
         XCTAssertEqual(request.identifier, identifier, "adiar reagenda sob o MESMO identificador")
         let trigger = request.trigger as? UNTimeIntervalNotificationTrigger
         XCTAssertEqual(trigger?.timeInterval, 300, "disparo por intervalo a partir de AGORA (+5 min)")
-        XCTAssertEqual(request.content.title, "Consulta no consultório", "o título recebido é preservado")
+        XCTAssertEqual(request.content.title, FMCopy.muralReminderNotificationTitle(autor: "Alguém"), "o título é o genérico, montado de novo")
+        XCTAssertEqual(request.content.userInfo[RecadoReminderScheduler.userInfoAuthorNameKey] as? String, "Alguém")
         XCTAssertEqual(
             request.content.body,
             FMCopy.muralReminderSnoozedNotificationBody(eventAt: Date(timeIntervalSince1970: eventAtSeconds)),
@@ -357,6 +387,109 @@ final class RecadoReminderSchedulerTests: XCTestCase {
         )
     }
 
+    // MARK: - Aviso sem trecho do recado (A15)
+
+    func testScheduledReminderTitleNeverCarriesRecadoText() async {
+        let center = FakeNotificationCenter()
+        let sut = makeScheduler(center: center)
+        let recado = makeRecado(
+            text: "Exame de sangue do Carlos às 7h",
+            eventAt: now.addingTimeInterval(7200),
+            remindOffsetSeconds: 900
+        )
+
+        await sut.reconcile([recado], now: now)
+
+        let content = center.scheduledRequests[0].content
+        XCTAssertEqual(content.title, "Lembrete do recado de Alguém")
+        XCTAssertEqual(content.title, FMCopy.muralReminderNotificationTitle(autor: "Alguém"))
+        XCTAssertFalse(content.title.contains("Exame") || content.body.contains("Exame"), "nada do recado na tela bloqueada")
+        XCTAssertEqual(content.userInfo[RecadoReminderScheduler.userInfoAuthorNameKey] as? String, "Alguém")
+    }
+
+    func testReminderTitleWithoutAuthorIsStillGeneric() {
+        XCTAssertEqual(FMCopy.muralReminderNotificationTitle(autor: nil), "Lembrete de um recado")
+        XCTAssertEqual(FMCopy.muralReminderNotificationTitle(autor: "   "), "Lembrete de um recado")
+    }
+
+    func testSnoozeRebuildsGenericTitleInsteadOfReusingDeliveredOne() async {
+        let center = FakeNotificationCenter()
+        let sut = makeScheduler(center: center)
+        let recadoID = UUID()
+
+        await sut.handleActionResponse(
+            actionIdentifier: RecadoReminderScheduler.snoozeActionIdentifier(minutes: 5),
+            requestIdentifier: RecadoReminderScheduler.requestIdentifier(for: recadoID),
+            authorName: nil,
+            recadoID: recadoID.uuidString,
+            eventAtSeconds: now.addingTimeInterval(600).timeIntervalSince1970
+        )
+
+        let content = center.scheduledRequests[0].content
+        XCTAssertEqual(content.title, FMCopy.muralReminderNotificationTitle(autor: nil), "lembrete antigo sem nome guardado cai no genérico")
+        XCTAssertNil(content.userInfo[RecadoReminderScheduler.userInfoAuthorNameKey])
+    }
+
+    func testRewritePendingReminderTitlesDropsRecadoTextAndKeepsTheRest() async {
+        let center = FakeNotificationCenter()
+        let requester = FakeReminderAuthorizationRequester()
+        let eventFire = now.addingTimeInterval(3600)
+        let oldID = RecadoReminderScheduler.requestIdentifier(for: UUID())
+        let genericID = RecadoReminderScheduler.requestIdentifier(for: UUID())
+        let snoozedID = RecadoReminderScheduler.requestIdentifier(for: UUID())
+        let otherContent = UNMutableNotificationContent()
+        otherContent.title = "Remédio da Ana"
+        center.pendingRequests = [
+            calendarRequest(identifier: oldID, title: "Exame de sangue do Carlos", body: "Evento às 10:00 · em 1 h", author: nil, fireDate: eventFire),
+            calendarRequest(identifier: genericID, title: FMCopy.muralReminderNotificationTitle(autor: "Ana"), body: "x", author: "Ana", fireDate: eventFire),
+            pendingSnoozedRequest(identifier: snoozedID),
+            UNNotificationRequest(identifier: "outro-aviso", content: otherContent, trigger: nil),
+        ]
+        let sut = makeScheduler(center: center, requester: requester)
+
+        await sut.rewritePendingReminderTitles()
+
+        XCTAssertEqual(center.scheduledRequests.map(\.identifier), [oldID], "só o lembrete antigo com texto é reescrito")
+        let rewritten = center.scheduledRequests[0]
+        XCTAssertEqual(rewritten.content.title, FMCopy.muralReminderNotificationTitle(autor: nil))
+        XCTAssertEqual(rewritten.content.body, "Evento às 10:00 · em 1 h", "o corpo fica")
+        XCTAssertEqual(rewritten.content.categoryIdentifier, RecadoReminderScheduler.categoryIdentifier)
+        XCTAssertEqual(fireDate(of: rewritten), eventFire, "o disparo não muda")
+        XCTAssertTrue(center.removedIdentifiers.isEmpty)
+        XCTAssertEqual(requester.requestCount, 0, "reescrever nunca pede permissão")
+    }
+
+    /// No lançamento, a limpeza da conta (403, saída da conta, casa apagada) ou a reconciliação
+    /// podem mexer nos lembretes entre a listagem e a regravação. A reescrita não pode
+    /// ressuscitar o que foi tirado nem voltar ao horário antigo.
+    func testRewriteSkipsReminderRemovedWhileRewriting() async {
+        let center = FakeNotificationCenter()
+        let eventFire = now.addingTimeInterval(3600)
+        let clearedID = RecadoReminderScheduler.requestIdentifier(for: UUID())
+        let movedID = RecadoReminderScheduler.requestIdentifier(for: UUID())
+        let keptID = RecadoReminderScheduler.requestIdentifier(for: UUID())
+        let kept = calendarRequest(identifier: keptID, title: "Remédio do vô às 8h", body: "b", author: nil, fireDate: eventFire)
+        center.pendingRequests = [
+            calendarRequest(identifier: clearedID, title: "Consulta da casa apagada", body: "a", author: nil, fireDate: eventFire),
+            calendarRequest(identifier: movedID, title: "Reunião da escola", body: "c", author: nil, fireDate: eventFire),
+            kept,
+        ]
+        // Depois da primeira listagem: um lembrete foi limpo e outro foi reagendado para outro
+        // horário (com o título antigo, para o teste provar que o gatilho também é conferido).
+        center.pendingRequestsAfterFirstList = [
+            calendarRequest(identifier: movedID, title: "Reunião da escola", body: "c", author: nil, fireDate: eventFire.addingTimeInterval(1800)),
+            kept,
+        ]
+        let sut = makeScheduler(center: center)
+
+        await sut.rewritePendingReminderTitles()
+
+        XCTAssertEqual(center.scheduledRequests.map(\.identifier), [keptID], "só o que continua igual é regravado")
+        XCTAssertFalse(center.pendingRequests.contains { $0.identifier == clearedID }, "o lembrete limpo não volta")
+        let moved = center.pendingRequests.first { $0.identifier == movedID }
+        XCTAssertEqual(moved.flatMap { fireDate(of: $0) }, eventFire.addingTimeInterval(1800), "o horário novo fica")
+    }
+
     func testUnknownActionIdentifierSchedulesNothingAndRemovesNothing() async {
         let center = FakeNotificationCenter()
         let sut = makeScheduler(center: center)
@@ -364,14 +497,14 @@ final class RecadoReminderSchedulerTests: XCTestCase {
         await sut.handleActionResponse(
             actionIdentifier: UNNotificationDefaultActionIdentifier,
             requestIdentifier: RecadoReminderScheduler.requestIdentifier(for: UUID()),
-            title: "Qualquer",
+            authorName: nil,
             recadoID: UUID().uuidString,
             eventAtSeconds: now.timeIntervalSince1970
         )
         await sut.handleActionResponse(
             actionIdentifier: "IDENTIFICADOR_FORJADO",
             requestIdentifier: RecadoReminderScheduler.requestIdentifier(for: UUID()),
-            title: "Qualquer",
+            authorName: nil,
             recadoID: UUID().uuidString,
             eventAtSeconds: now.timeIntervalSince1970
         )
@@ -481,7 +614,7 @@ final class RecadoReminderSchedulerTests: XCTestCase {
         await sut.handleActionResponse(
             actionIdentifier: RecadoReminderScheduler.snoozeActionIdentifier(minutes: 10),
             requestIdentifier: RecadoReminderScheduler.requestIdentifier(for: recadoID),
-            title: "Consulta",
+            authorName: nil,
             recadoID: recadoID.uuidString,
             eventAtSeconds: eventAt.timeIntervalSince1970
         )
