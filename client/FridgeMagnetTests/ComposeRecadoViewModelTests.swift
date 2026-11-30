@@ -885,6 +885,68 @@ final class ComposeRecadoViewModelTests: XCTestCase {
         XCTAssertEqual(sut.selectedMentions.map(\.userID), mentions.map(\.userID), "a seleção de menção não se perde junto com o erro")
     }
 
+    // MARK: Menções na edição (A11)
+
+    private let ana = MentionDTO(userID: UUID(), displayName: "Ana")
+    private let bruno = MentionDTO(userID: UUID(), displayName: "Bruno")
+
+    func testEditModeOpensWithExistingMentionsPreselectedAndUntouched() {
+        let transport = ComposeStubTransport(outcome: .failure(status: 500))
+        let sut = ComposeRecadoViewModel(
+            mode: .editing(recadoID: UUID()), initialText: "Reunião", initialMentions: [ana, bruno],
+            apiClient: APIClient(transport: transport, baseURL: url())
+        )
+
+        XCTAssertEqual(sut.selectedMentions.map(\.userID), [ana.userID, bruno.userID], "o compose de edição abre com as marcações do recado")
+        XCTAssertFalse(sut.mentionsTouched, "pré-carga não é mexer")
+    }
+
+    func testEditSaveWithUntouchedMentionsOmitsMentionKey() async throws {
+        let recorder = CallRecorder()
+        let transport = ComposeStubTransport(outcome: .success(makeRecado(), status: 200), recorder: recorder)
+        let sut = ComposeRecadoViewModel(
+            mode: .editing(recadoID: UUID()), initialText: "Reunião às 19h", initialMentions: [ana, bruno],
+            apiClient: APIClient(transport: transport, baseURL: url())
+        )
+        sut.text = "Reunião às 19h30"
+
+        await sut.submit { _ in }
+
+        let json = try await recordedBodyJSON(recorder)
+        XCTAssertFalse(json.keys.contains("mentionedUserIDs"), "sem mexer, o corpo não fala de menção — o servidor preserva")
+    }
+
+    func testEditSaveAfterChangingMentionsSendsTheWholeNewSet() async throws {
+        let recorder = CallRecorder()
+        let transport = ComposeStubTransport(outcome: .success(makeRecado(), status: 200), recorder: recorder)
+        let sut = ComposeRecadoViewModel(
+            mode: .editing(recadoID: UUID()), initialText: "Reunião", initialMentions: [ana, bruno],
+            apiClient: APIClient(transport: transport, baseURL: url())
+        )
+
+        sut.setMentions([ana])
+        await sut.submit { _ in }
+
+        XCTAssertTrue(sut.mentionsTouched)
+        let json = try await recordedBodyJSON(recorder)
+        XCTAssertEqual(json["mentionedUserIDs"] as? [String], [ana.userID.uuidString], "mexeu: vai o conjunto novo inteiro")
+    }
+
+    func testEditSaveAfterRemovingEveryMentionSendsEmptyList() async throws {
+        let recorder = CallRecorder()
+        let transport = ComposeStubTransport(outcome: .success(makeRecado(), status: 200), recorder: recorder)
+        let sut = ComposeRecadoViewModel(
+            mode: .editing(recadoID: UUID()), initialText: "Reunião", initialMentions: [ana],
+            apiClient: APIClient(transport: transport, baseURL: url())
+        )
+
+        sut.setMentions([])
+        await sut.submit { _ in }
+
+        let json = try await recordedBodyJSON(recorder)
+        XCTAssertEqual(json["mentionedUserIDs"] as? [String], [], "tirar todas é lista vazia explícita, nunca chave ausente")
+    }
+
     // MARK: Lembrete (plano 02-15, D-16)
 
     /// O JSON cru do corpo gravado — os casos de edição precisam distinguir "as chaves

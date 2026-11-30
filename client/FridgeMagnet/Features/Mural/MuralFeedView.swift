@@ -117,6 +117,8 @@ struct MuralFeedView: View {
             // desligada quando ninguém mexeu — sem ela, a folha de configuração abriria
             // vazia num recado que tem lembrete, e qualquer toque no lembrete depois
             // disso mandaria um par novo em vez de preservar o guardado.
+            // As menções também vêm pré-carregadas (A11): o seletor abre marcado, e salvar
+            // sem mexer nele não fala de menção.
             ComposeRecadoView(
                 mode: .editing(recadoID: editingRecado.id),
                 initialText: editingRecado.text ?? "",
@@ -125,7 +127,8 @@ struct MuralFeedView: View {
                     editingRecado.remindOffsetSeconds.map {
                         ComposeRecadoViewModel.SelectedReminder(eventAt: eventAt, remindOffsetSeconds: $0)
                     }
-                }
+                },
+                initialMentions: editingRecado.mentions
             ) { _ in
                 Task { await viewModel.reloadFromTop() }
             }

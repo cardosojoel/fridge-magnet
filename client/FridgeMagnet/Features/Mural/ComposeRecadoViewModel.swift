@@ -79,6 +79,11 @@ final class ComposeRecadoViewModel {
     /// (`MentionPickerView`, plano 02-06 Task 2) — sempre um `MentionDTO.userID` real (D-06),
     /// nunca texto livre.
     private(set) var selectedMentions: [MentionDTO] = []
+    /// Marca de "mexeu nas menções nesta sessão" (A11) — mesmo papel de `reminderTouched`:
+    /// `UpdateRecadoRequest.mentionedUserIDs` tem semântica de PRESENÇA, então a edição só
+    /// manda a lista quando a pessoa confirmou o seletor; sem isso o corpo não fala de
+    /// menção e o servidor preserva as marcações do recado (inclusive de quem saiu da casa).
+    private(set) var mentionsTouched = false
     /// Localização opcional do recado (D-12, plano 02-10) — sempre um lugar resolvido pela
     /// busca MapKit (nome editável + coordenada instantânea da escolha), nunca texto livre
     /// sem pino por trás. Nula é "sem localização"; nunca afeta `canSubmit`.
@@ -158,6 +163,7 @@ final class ComposeRecadoViewModel {
         initialText: String = "",
         initialLocation: RecadoLocationDTO? = nil,
         initialReminder: SelectedReminder? = nil,
+        initialMentions: [MentionDTO] = [],
         apiClient: APIClient = APIClient(),
         photoUploadService: PhotoUploadService = PhotoUploadService(),
         notificationCenter: any LocalNotificationScheduling = UNUserNotificationCenter.current()
@@ -173,6 +179,9 @@ final class ComposeRecadoViewModel {
         // ninguém mexeu — salvar sem tocar manda um corpo que não fala de lembrete, e o
         // guardado (mesmo já vencido) é preservado pelo servidor.
         self.selectedReminder = initialReminder
+        // As marcações atuais do recado entram pré-selecionadas (A11) sem ligar
+        // `mentionsTouched`: salvar sem mexer no seletor não fala de menção no corpo.
+        self.selectedMentions = initialMentions
         self.apiClient = apiClient
         self.photoUploadService = photoUploadService
         self.notificationCenter = notificationCenter
@@ -236,6 +245,7 @@ final class ComposeRecadoViewModel {
     /// `canSubmit` (D-01/D-05: marcar é sempre opcional).
     func setMentions(_ mentions: [MentionDTO]) {
         selectedMentions = mentions
+        mentionsTouched = true
     }
 
     /// Guarda o lugar devolvido pela folha de busca (D-12) — mesmo molde de `setMentions`:
@@ -314,7 +324,7 @@ final class ComposeRecadoViewModel {
                     id: recadoID,
                     UpdateRecadoRequest(
                         text: text,
-                        mentionedUserIDs: mentionedUserIDs,
+                        mentionedUserIDs: mentionsTouched ? mentionedUserIDs : nil,
                         location: selectedLocation,
                         reminder: reminderUpdateForEdit
                     )

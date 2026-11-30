@@ -67,11 +67,12 @@ struct ComposeRecadoView: View {
         initialText: String = "",
         initialLocation: RecadoLocationDTO? = nil,
         initialReminder: ComposeRecadoViewModel.SelectedReminder? = nil,
+        initialMentions: [MentionDTO] = [],
         onSuccess: @escaping (RecadoDTO) -> Void
     ) {
         _viewModel = State(initialValue: ComposeRecadoViewModel(
             mode: mode, initialText: initialText, initialLocation: initialLocation,
-            initialReminder: initialReminder
+            initialReminder: initialReminder, initialMentions: initialMentions
         ))
         self.onSuccess = onSuccess
     }
