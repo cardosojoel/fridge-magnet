@@ -3,6 +3,7 @@ import Fluent
 import FluentSQL
 import Foundation
 import FridgeMagnetShared
+import PostgresNIO
 import XCTVapor
 
 /// Cobre os oito casos de `<behavior>` da Task 2 do plano 01-11 (registro de device token
@@ -418,6 +419,158 @@ final class DeviceTokenTests: XCTestCase {
             )
             let row = try XCTUnwrap(fetchedRow)
             XCTAssertEqual(row.environment, "sandbox", "a linha precisa ficar com o ambiente corrigido gravado")
+        }
+    }
+
+    // MARK: C1 — transferência do aparelho entre contas (migração AddDeviceTokenClaim)
+
+    private static func claimViaSQL(
+        app: Application,
+        householdID: UUID?,
+        userID: UUID,
+        token: String
+    ) async throws -> String {
+        try await TestSupport.withAppRoleConnection(app: app, householdID: householdID, userID: userID) { sql in
+            let row = try await sql.raw(
+                "SELECT claim_device_token(\(bind: token), 'ios', 'sandbox') AS outcome"
+            ).first()
+            return try XCTUnwrap(row).decode(column: "outcome", as: String.self)
+        }
+    }
+
+    func testClaimFunctionMovesDeviceOfAnotherHouseholdToRequester() async throws {
+        try await TestSupport.withApp { app in
+            let ana = try await Self.makeUserAndToken(app: app, displayName: "Ana")
+            let householdA = try await Self.postHousehold(app: app, bearer: ana.token, name: "Casa A")
+            let bruno = try await Self.makeUserAndToken(app: app, displayName: "Bruno")
+            let householdB = try await Self.postHousehold(app: app, bearer: bruno.token, name: "Casa B")
+            let token = "device-token-claim-sql"
+            let registered = try await Self.postDevice(
+                app: app, bearer: ana.token,
+                body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+            )
+            XCTAssertEqual(registered.status, .created)
+
+            let outcome = try await Self.claimViaSQL(app: app, householdID: householdB.id, userID: bruno.id, token: token)
+            XCTAssertEqual(outcome, "updated")
+
+            let fetched = try await Self.fetchDeviceTokenRow(app: app, householdID: householdB.id, apnsToken: token)
+            let row = try XCTUnwrap(fetched, "a linha passa para a casa B")
+            XCTAssertEqual(row.userID, bruno.id)
+            XCTAssertEqual(row.householdID, householdB.id)
+            let underA = try await Self.countDeviceTokenRows(
+                app: app, householdID: householdA.id, userID: ana.id, apnsToken: token
+            )
+            XCTAssertEqual(underA, 0, "a casa A e a Ana não enxergam mais o aparelho")
+
+            let fresh = try await Self.claimViaSQL(
+                app: app, householdID: householdB.id, userID: bruno.id, token: "device-token-claim-new"
+            )
+            XCTAssertEqual(fresh, "created")
+        }
+    }
+
+    func testClaimFunctionWithoutHouseholdReleasesDevice() async throws {
+        try await TestSupport.withApp { app in
+            let ana = try await Self.makeUserAndToken(app: app, displayName: "Ana")
+            let householdA = try await Self.postHousehold(app: app, bearer: ana.token, name: "Casa A")
+            let carla = try await Self.makeUserAndToken(app: app, displayName: "Carla")
+            let token = "device-token-release-sql"
+            _ = try await Self.postDevice(
+                app: app, bearer: ana.token,
+                body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+            )
+
+            let outcome = try await Self.claimViaSQL(app: app, householdID: nil, userID: carla.id, token: token)
+            XCTAssertEqual(outcome, "released")
+
+            let underA = try await Self.countDeviceTokenRows(
+                app: app, householdID: householdA.id, userID: ana.id, apnsToken: token
+            )
+            XCTAssertEqual(underA, 0, "conta sem casa no aparelho apaga a linha da conta anterior")
+        }
+    }
+
+    func testClaimFunctionRefusesHouseholdTheRequesterIsNotIn() async throws {
+        try await TestSupport.withApp { app in
+            let ana = try await Self.makeUserAndToken(app: app, displayName: "Ana")
+            let householdA = try await Self.postHousehold(app: app, bearer: ana.token, name: "Casa A")
+            let bruno = try await Self.makeUserAndToken(app: app, displayName: "Bruno")
+            _ = try await Self.postHousehold(app: app, bearer: bruno.token, name: "Casa B")
+            let token = "device-token-wrong-household"
+            _ = try await Self.postDevice(
+                app: app, bearer: ana.token,
+                body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+            )
+
+            do {
+                _ = try await Self.claimViaSQL(app: app, householdID: householdA.id, userID: bruno.id, token: token)
+                XCTFail("contexto com casa de que o Bruno não é membro precisa ser recusado")
+            } catch let error as PSQLError {
+                // Só a recusa por filiação conta: antes da migração o erro é 42883 (função
+                // inexistente) e este teste precisa falhar.
+                XCTAssertEqual(error.serverInfo?[.sqlState], "42501", "a recusa é por filiação, não outro erro")
+            } catch {
+                XCTFail("erro inesperado, não veio do Postgres: \(String(reflecting: error))")
+            }
+
+            let underA = try await Self.countDeviceTokenRows(
+                app: app, householdID: householdA.id, userID: ana.id, apnsToken: token
+            )
+            XCTAssertEqual(underA, 1, "a recusa não mexe na linha da Ana")
+        }
+    }
+
+    func testClaimPolicyGivesRuntimeRoleNothing() async throws {
+        try await TestSupport.withApp { app in
+            let ana = try await Self.makeUserAndToken(app: app, displayName: "Ana")
+            _ = try await Self.postHousehold(app: app, bearer: ana.token, name: "Casa A")
+            let token = "device-token-policy-probe"
+            _ = try await Self.postDevice(
+                app: app, bearer: ana.token,
+                body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+            )
+
+            let visible = try await TestSupport.withAppRoleConnection(app: app) { sql in
+                try await sql.raw("SELECT set_config('app.device_claim_token', \(bind: token), true)").run()
+                return try await sql.raw(
+                    "SELECT * FROM device_tokens WHERE apns_token = \(bind: token)"
+                ).all().count
+            }
+            XCTAssertEqual(visible, 0, "ligar o ajuste direto no papel de runtime não abre a linha de ninguém")
+        }
+    }
+
+    func testClaimFunctionIsClosedToPublicAndLeavesNoSetting() async throws {
+        try await TestSupport.withApp { app in
+            let bruno = try await Self.makeUserAndToken(app: app, displayName: "Bruno")
+            let householdB = try await Self.postHousehold(app: app, bearer: bruno.token, name: "Casa B")
+
+            let privileges = try await TestSupport.withAppRoleConnection(app: app) { sql in
+                let row = try await sql.raw("""
+                    SELECT
+                        has_function_privilege('public', 'claim_device_token(text, text, text)', 'EXECUTE') AS public_can,
+                        has_function_privilege('fridgemagnet_app', 'claim_device_token(text, text, text)', 'EXECUTE') AS app_can
+                    """).first()
+                let unwrapped = try XCTUnwrap(row)
+                return (
+                    try unwrapped.decode(column: "public_can", as: Bool.self),
+                    try unwrapped.decode(column: "app_can", as: Bool.self)
+                )
+            }
+            XCTAssertFalse(privileges.0, "a função não fica executável por qualquer papel")
+            XCTAssertTrue(privileges.1)
+
+            let leftover = try await TestSupport.withAppRoleConnection(
+                app: app, householdID: householdB.id, userID: bruno.id
+            ) { sql in
+                try await sql.raw("SELECT claim_device_token('device-token-leftover', 'ios', 'sandbox')").run()
+                let row = try await sql.raw(
+                    "SELECT current_setting('app.device_claim_token', true) AS leftover"
+                ).first()
+                return try row?.decode(column: "leftover", as: String?.self) ?? nil
+            }
+            XCTAssertEqual(leftover ?? "", "", "o ajuste da transferência não sobra ligado na transação")
         }
     }
 }
