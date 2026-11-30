@@ -22,35 +22,10 @@ final class FMProgressRolesTests: XCTestCase {
         assertContrast(FMProgressRoles.onPhotoDisc.indicator, on: FMProgressRoles.onPhotoDisc.background, "disco sobre foto")
     }
 
-    /// O fundo real dos botões Google e Microsoft é `Color.accentColor`, que não segue o tema: no
-    /// iOS é o azul do sistema (#007AFF no claro, #0A84FF no escuro). No Mac é a cor escolhida nos
-    /// Ajustes, que o teste não enxerga (limitação registrada em `FMProgressRoles`).
-    func testAccentButtonIndicatorContrastsWithSystemBlueOnIOS() {
-        let systemBlue: [(dark: Bool, hex: UInt32)] = [(false, 0x007AFF), (true, 0x0A84FF)]
-        for theme in [MDTheme.blue, MDTheme.pink] {
-            for (dark, hex) in systemBlue {
-                let scheme = MDColorScheme.resolve(theme: theme, dark: dark, highContrast: false)
-                XCTAssertGreaterThanOrEqual(
-                    MDContrast.ratio(scheme[FMProgressRoles.onAccentButton], hex), MDContrast.controlOutlineMinimum,
-                    "botão de cor cheia, escuro: \(dark)")
-            }
-        }
-    }
-
-    func testAppleButtonIndicatorContrastsWithBlackAndWhiteButton() {
-        // Botão da Apple: preto no esquema claro, branco no escuro.
-        for theme in [MDTheme.blue, MDTheme.pink] {
-            let light = MDColorScheme.resolve(theme: theme, dark: false, highContrast: false)
-            let dark = MDColorScheme.resolve(theme: theme, dark: true, highContrast: false)
-            XCTAssertGreaterThanOrEqual(MDContrast.ratio(light[FMProgressRoles.onAppleButton], 0x000000), MDContrast.controlOutlineMinimum)
-            XCTAssertGreaterThanOrEqual(MDContrast.ratio(dark[FMProgressRoles.onAppleButton], 0xFFFFFF), MDContrast.controlOutlineMinimum)
-        }
-    }
-
-    /// Premissa da Task 6: o botão `.outlined` não tem contêiner, então o arco de espera fica
-    /// sobre a superfície da raiz. Ali o `primary` do estilo da raiz contrasta em todo esquema, e o
-    /// `onPrimary` (o papel dos botões de cor cheia de hoje) não contrasta em nenhum: esquecer o
-    /// papel antigo nos botões contornados apaga o círculo.
+    /// O botão `.outlined` não tem contêiner, então o arco de espera fica sobre a superfície da
+    /// raiz. Ali o `primary` do estilo da raiz contrasta em todo esquema, e o `onPrimary` (o papel
+    /// de um botão de cor cheia) não contrasta em nenhum: usá-lo nos botões contornados apaga o
+    /// círculo.
     func testOutlinedButtonWaitUsesRootPrimaryNotOnPrimary() {
         XCTAssertNil(MDButtonVariant.outlined.colors.container)
         assertContrast(MDCircularProgressMetrics.indicator, on: .surface, "padrão da raiz sobre a superfície")
