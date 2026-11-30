@@ -215,10 +215,16 @@ actor APIClient {
     }
 
     /// `DELETE /api/v1/households/current/membership` (plano 01-10) — auto-serviço, qualquer
-    /// papel pode sair; `lastAdmin` é o único código de erro tipado esperado aqui.
-    func leaveHousehold() async throws {
+    /// papel pode sair. Erros tipados esperados: `lastAdmin` (único admin com outras pessoas na
+    /// casa) e `householdDeletionNotConfirmed` (quem está sozinho sai sem confirmar apagar).
+    /// Só manda a confirmação quando a pessoa confirmou apagar a casa que estava na tela, e ela
+    /// nomeia essa casa; quem decide se a casa é apagada é o servidor.
+    func leaveHousehold(confirmingDeletionOf householdID: UUID? = nil) async throws {
+        let body: Data? = try householdID.map {
+            try Self.encoder.encode(LeaveHouseholdRequest(confirmsDeletionOfHouseholdID: $0))
+        }
         let (data, response) = try await send(
-            path: "api/v1/households/current/membership", method: "DELETE", body: nil, requiresAuth: true
+            path: "api/v1/households/current/membership", method: "DELETE", body: body, requiresAuth: true
         )
         guard response.statusCode == 204 else {
             throw Self.typedError(from: data, fallbackStatus: response.statusCode)

@@ -98,19 +98,73 @@ final class HouseholdViewModel {
         }
     }
 
-    /// `DELETE .../membership` — auto-serviço. Sucesso limpa a casa em cache no
-    /// `SessionStore` (`refreshHouseholdState()`) e `RootView` reage voltando para
-    /// `.needsHousehold` (D-02), sem navegação imperativa. `lastAdmin` mostra a mensagem
-    /// inline e deixa a lista exatamente como estava.
-    func leaveHousehold() async {
+    /// `DELETE .../membership` — auto-serviço. Sucesso (204) encerra a casa neste aparelho
+    /// (`SessionStore.householdEnded()`: vai para `.needsHousehold` e limpa os lembretes, sem
+    /// depender da rede) e `RootView` reage voltando ao gate (D-02), sem navegação imperativa.
+    /// `householdID` só vem preenchido quando a pessoa confirmou apagar a casa que estava na
+    /// tela. `lastAdmin` mostra a mensagem inline e deixa a lista como estava. Sem confirmação,
+    /// `householdDeletionNotConfirmed` abre o diálogo de apagar (a tela achava que havia
+    /// outros); com confirmação já enviada, mostra o erro sem reabrir o diálogo, para não
+    /// entrar em ciclo. `forbidden` reconfirma a sessão: a casa pode ter sido apagada por outro
+    /// aparelho da pessoa.
+    func leaveHousehold(confirmingDeletionOf householdID: UUID? = nil) async {
         actionErrorMessage = nil
         do {
-            try await apiClient.leaveHousehold()
-            await sessionStore?.refreshHouseholdState()
+            try await apiClient.leaveHousehold(confirmingDeletionOf: householdID)
+            await sessionStore?.householdEnded()
         } catch APIClientError.apiError(.lastAdmin) {
             actionErrorMessage = FMCopy.householdLastAdminBlockMessage
+        } catch APIClientError.apiError(.householdDeletionNotConfirmed) {
+            await load()
+            if householdID == nil, let good = currentGood {
+                pendingLeaveConfirmation = .deleteHousehold(householdID: good.household.id)
+            } else {
+                actionErrorMessage = FMCopy.householdDeleteErrorMessage
+            }
+        } catch APIClientError.apiError(.forbidden) {
+            await sessionStore?.refreshHouseholdState()
+        } catch where householdID != nil {
+            actionErrorMessage = FMCopy.householdDeleteErrorMessage
         } catch {
             actionErrorMessage = FMCopy.onboardingCreateGenericError
+        }
+    }
+
+    /// O que o diálogo de saída pergunta. O id da casa fica preso ao pedido no instante em
+    /// que a pessoa toca em "Sair da casa": o diálogo confirma a casa que estava na tela.
+    enum LeaveConfirmation: Equatable {
+        case leave
+        case deleteHousehold(householdID: UUID)
+    }
+
+    /// Diálogo de saída aberto, ou `nil`. Só a tela lê; quem decide se a casa é apagada é o
+    /// servidor.
+    private(set) var pendingLeaveConfirmation: LeaveConfirmation?
+
+    /// Sozinho na casa (`memberCount == 1`), sair apaga a casa: o diálogo é o de apagar, com o
+    /// id da casa em tela. Com outras pessoas, ou sem casa carregada, é a saída comum e o
+    /// servidor decide.
+    nonisolated static func leaveConfirmation(for household: HouseholdDTO?) -> LeaveConfirmation {
+        guard let household, household.memberCount == 1 else { return .leave }
+        return .deleteHousehold(householdID: household.id)
+    }
+
+    func requestLeave() {
+        actionErrorMessage = nil
+        pendingLeaveConfirmation = Self.leaveConfirmation(for: currentGood?.household)
+    }
+
+    func cancelLeave() {
+        pendingLeaveConfirmation = nil
+    }
+
+    func confirmLeave(_ confirmation: LeaveConfirmation) async {
+        pendingLeaveConfirmation = nil
+        switch confirmation {
+        case .leave:
+            await leaveHousehold()
+        case .deleteHousehold(let householdID):
+            await leaveHousehold(confirmingDeletionOf: householdID)
         }
     }
 

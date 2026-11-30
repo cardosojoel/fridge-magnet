@@ -29,7 +29,6 @@ struct HouseholdView: View {
     @Environment(SessionStore.self) private var sessionStore
     @State private var viewModel = HouseholdViewModel()
     @State private var isInviteSheetPresented = false
-    @State private var isLeaveConfirmationPresented = false
     @State private var isSignOutConfirmationPresented = false
     @State private var memberPendingRemoval: MemberDTO?
     @State private var isEditNamePresented = false
@@ -42,6 +41,12 @@ struct HouseholdView: View {
     /// Contador que o `InHouseholdView` incrementa a cada toque na aba da Casa que já estava
     /// selecionada; cada mudança esvazia `path` (volta à raiz).
     private let reselectCount: Int
+
+    /// O diálogo de saída pergunta se a casa deve ser apagada (a pessoa é a única nela).
+    private var isDeletingHousehold: Bool {
+        if case .deleteHousehold = viewModel.pendingLeaveConfirmation { return true }
+        return false
+    }
 
     /// Título da barra superior da raiz da Casa: o mesmo rótulo da aba.
     static let topBarTitle: String = FMCopy.householdTabLabel
@@ -83,7 +88,7 @@ struct HouseholdView: View {
             // "Sair da casa" (01-UI-SPEC.md): linha destrutiva no rodapé, visível para
             // qualquer papel — não depende de `myRole`.
             Button(role: .destructive) {
-                isLeaveConfirmationPresented = true
+                viewModel.requestLeave()
             } label: {
                 Text(FMCopy.householdLeaveRowLabel)
                     .mdTypography(.labelLarge)
@@ -127,16 +132,28 @@ struct HouseholdView: View {
             InviteSheet()
         }
         .confirmationDialog(
-            FMCopy.householdLeaveRowLabel,
-            isPresented: $isLeaveConfirmationPresented,
+            isDeletingHousehold ? FMCopy.householdDeleteConfirmTitle : FMCopy.householdLeaveRowLabel,
+            isPresented: Binding(
+                get: { viewModel.pendingLeaveConfirmation != nil },
+                set: { isPresented in
+                    if !isPresented { viewModel.cancelLeave() }
+                }
+            ),
             titleVisibility: .visible
         ) {
-            Button(FMCopy.householdLeaveConfirmButton, role: .destructive) {
-                Task { await viewModel.leaveHousehold() }
+            Button(
+                isDeletingHousehold ? FMCopy.householdDeleteConfirmButton : FMCopy.householdLeaveConfirmButton,
+                role: .destructive
+            ) {
+                // Captura a escolha antes: fechar o diálogo chama `cancelLeave()`.
+                let choice = viewModel.pendingLeaveConfirmation ?? .leave
+                Task { await viewModel.confirmLeave(choice) }
             }
-            Button(FMCopy.cancelButtonLabel, role: .cancel) {}
+            Button(FMCopy.cancelButtonLabel, role: .cancel) {
+                viewModel.cancelLeave()
+            }
         } message: {
-            Text(FMCopy.householdLeaveConfirmMessage)
+            Text(isDeletingHousehold ? FMCopy.householdDeleteConfirmMessage : FMCopy.householdLeaveConfirmMessage)
         }
         .signOutConfirmation(isPresented: $isSignOutConfirmationPresented) {
             Task { await sessionStore.signOut() }

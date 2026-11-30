@@ -186,6 +186,20 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertEqual(clearer.clearCount, 1)
     }
 
+    func testHouseholdEndedMovesToGateAndClearsNotificationsWithoutNetwork() async {
+        KeychainTokenStore.save(TokenPair(accessToken: "access", refreshToken: "refresh-7"))
+        let transport = SessionStubTransport(householdReply: .networkFailure)
+        let (store, clearer) = makeStore(transport: transport)
+
+        await store.householdEnded()
+
+        XCTAssertEqual(store.state, .needsHousehold)
+        XCTAssertNil(store.household)
+        XCTAssertEqual(clearer.clearCount, 1)
+        let requests = await transport.recordedRequests
+        XCTAssertTrue(requests.isEmpty, "o 204 já confirmou; nenhuma ida à rede, que pode estar fora")
+    }
+
     func testSignOutWithoutKnownDeviceTokenSendsNone() async {
         KeychainTokenStore.save(TokenPair(accessToken: "access", refreshToken: "refresh-2"))
         let transport = SessionStubTransport()

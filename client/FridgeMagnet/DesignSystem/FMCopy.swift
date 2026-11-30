@@ -134,6 +134,10 @@ enum FMCopy {
     /// String exata do Copywriting Contract (linha "Destructive — 'Sair da casa'").
     static let householdLeaveConfirmMessage = "Sair da casa? Você perde acesso aos recados, agenda e remédios dessa casa até ser convidado de novo."
     static let householdLeaveConfirmButton = "Sair"
+    static let householdDeleteConfirmTitle = "Apagar a casa?"
+    static let householdDeleteConfirmMessage = "Você é a única pessoa nesta casa. Ao sair, a casa é apagada com tudo o que há nela: recados, fotos, comentários e lembretes. Isso não pode ser desfeito."
+    static let householdDeleteConfirmButton = "Apagar a casa e sair"
+    static let householdDeleteErrorMessage = "Não foi possível apagar a casa agora. Tente de novo."
 
     /// "Sair da conta" da aba Casa e da tela de quem ainda não tem casa (achado A2 do code
     /// review de 06/11/2026; as duas telas são decisão do Joel de 29/11/2026). Rótulo da ação,

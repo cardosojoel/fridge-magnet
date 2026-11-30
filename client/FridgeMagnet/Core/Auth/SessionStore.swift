@@ -107,13 +107,22 @@ final class SessionStore {
         state = .signedOut
     }
 
-    /// Chamado por `HouseholdViewModel.leaveHousehold()` depois que o servidor confirma a
-    /// saída (204) — reconfirma o estado da casa no mesmo caminho que `hydrate()`/`signIn()`
+    /// Chamado por `HouseholdViewModel.leaveHousehold(confirmingDeletionOf:)` quando o servidor
+    /// responde 403 à saída (a casa já não existe para esta pessoa) — reconfirma o estado da casa no mesmo caminho que `hydrate()`/`signIn()`
     /// usam (`GET /households/current`, agora sem casa) e deriva `.needsHousehold` a partir
     /// disso. Sem navegação imperativa: `RootView` só reflete `state`, o mesmo estado
     /// derivado estabelecido no plano 01-07 (D-02).
     func refreshHouseholdState() async {
         await resolveHouseholdState(fallbackHadHousehold: false)
+    }
+
+    /// O servidor confirmou (204) a saída ou a exclusão da casa. Diferente de
+    /// `refreshHouseholdState()`, não depende da rede, que pode cair logo depois e jogar no ramo
+    /// de falha sem limpar os lembretes.
+    func householdEnded() async {
+        household = nil
+        state = .needsHousehold
+        await notificationClearer.clearAccountNotifications()
     }
 
     private func resolveHouseholdState(fallbackHadHousehold: Bool) async {
