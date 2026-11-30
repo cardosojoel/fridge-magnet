@@ -575,3 +575,34 @@ public struct CreateCommentRequest: Codable, Sendable {
     }
 }
 
+
+/// Corpo de `POST /api/v1/recados/reminders/active` (A10) — os ids dos recados que ESTE
+/// aparelho tem com lembrete pendente. O servidor responde quais deles continuam vivos, e o
+/// aparelho remove só os que não voltaram (nunca remove nada se a consulta falhar).
+///
+/// `maxRecadoIDs` é o teto aplicado no servidor (acima dele, 400 `validation`) e respeitado
+/// pelo cliente; o próprio sistema já limita as notificações pendentes de um app a 64.
+/// Codable sintetizado: chave ausente é recusada na decodificação, como em
+/// `PhotoDownloadURLsRequest`.
+public struct ActiveReminderLookupRequest: Codable, Sendable {
+    public static let maxRecadoIDs = 100
+
+    public var recadoIDs: [UUID]
+
+    public init(recadoIDs: [UUID]) {
+        self.recadoIDs = recadoIDs
+    }
+}
+
+/// Resposta de `POST /api/v1/recados/reminders/active` (A10) — dos ids pedidos, só os de
+/// recado da casa que existe, não está arquivado e tem o par de lembrete preenchido. Sem
+/// filtro de horário: um disparo já passado continua vivo, porque o lembrete pode ter sido
+/// adiado no aparelho. Na ordem do pedido e sem repetição; apagado e arquivado respondem
+/// igual (os dois simplesmente não aparecem).
+public struct ActiveReminderLookupResponse: Codable, Sendable {
+    public var activeRecadoIDs: [UUID]
+
+    public init(activeRecadoIDs: [UUID]) {
+        self.activeRecadoIDs = activeRecadoIDs
+    }
+}

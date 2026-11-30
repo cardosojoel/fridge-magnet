@@ -155,6 +155,132 @@ final class RecadoReminderTests: XCTestCase {
         return try XCTUnwrap(all.first { $0.id == recadoID }, "recado \(recadoID) ausente do feed")
     }
 
+    private static func postActiveReminders(
+        app: Application,
+        bearer: String,
+        recadoIDs: [UUID]
+    ) async throws -> (status: HTTPStatus, response: ActiveReminderLookupResponse?, error: APIErrorResponse?) {
+        var capturedStatus: HTTPStatus = .internalServerError
+        var capturedResponse: ActiveReminderLookupResponse?
+        var capturedError: APIErrorResponse?
+        try await app.testable().test(
+            .POST, "/api/v1/recados/reminders/active",
+            beforeRequest: { (req: inout XCTHTTPRequest) async throws in
+                req.headers.bearerAuthorization = BearerAuthorization(token: bearer)
+                try req.content.encode(ActiveReminderLookupRequest(recadoIDs: recadoIDs), as: .json)
+            },
+            afterResponse: { (res: XCTHTTPResponse) async throws in
+                capturedStatus = res.status
+                if res.status == .ok {
+                    capturedResponse = try res.content.decode(ActiveReminderLookupResponse.self)
+                } else {
+                    capturedError = try? res.content.decode(APIErrorResponse.self)
+                }
+            }
+        )
+        return (capturedStatus, capturedResponse, capturedError)
+    }
+
+    private static func deleteRecado(app: Application, bearer: String, recadoID: UUID) async throws {
+        try await app.testable().test(
+            .DELETE, "/api/v1/recados/\(recadoID.uuidString)",
+            beforeRequest: { (req: inout XCTHTTPRequest) async throws in
+                req.headers.bearerAuthorization = BearerAuthorization(token: bearer)
+            },
+            afterResponse: { (res: XCTHTTPResponse) async throws in
+                XCTAssertEqual(res.status, .noContent)
+            }
+        )
+    }
+
+    // MARK: Conjunto vivo de lembretes (A10)
+
+    func testActiveRemindersReturnsOnlyRecadosStillLiveWithReminderForEveryRole() async throws {
+        try await TestSupport.withApp { app in
+            let (household, members) = try await TestSupport.makeHouseholdWithMembers(app: app, count: 3)
+            let admin = members[0]
+            let author = members[1]
+            let otherDevice = members[2]
+            let eventAt = Self.wholeSecondDate(secondsFromNow: 7200)
+
+            func postWithReminder(_ text: String) async throws -> UUID {
+                let posted = try await Self.postRecado(
+                    app: app, bearer: author.token, text: text, eventAt: eventAt, remindOffsetSeconds: 900
+                )
+                return try XCTUnwrap(posted.dto?.id)
+            }
+
+            let live = try await postWithReminder("dentista quinta 15h")
+            let deleted = try await postWithReminder("consulta cancelada")
+            let archived = try await postWithReminder("arquivado pelo admin")
+            let cleared = try await postWithReminder("lembrete tirado na edição")
+            let pastFire = try await postWithReminder("já tocou e foi adiado")
+            let postedWithout = try await Self.postRecado(app: app, bearer: author.token, text: "sem lembrete")
+            let withoutReminder = try XCTUnwrap(postedWithout.dto?.id)
+
+            try await Self.deleteRecado(app: app, bearer: author.token, recadoID: deleted)
+            let archivedResult = try await Self.recadoActionRequest(
+                app: app, method: .PUT, path: "/api/v1/recados/\(archived)/archive", bearer: admin.token
+            )
+            XCTAssertEqual(archivedResult.status, .ok)
+            let clearedPatch = try await Self.patchRecadoRawJSON(
+                app: app, bearer: author.token, recadoID: cleared,
+                json: #"{"text":"lembrete tirado na edição","eventAt":null,"remindOffsetSeconds":null}"#
+            )
+            XCTAssertEqual(clearedPatch.status, .ok)
+            // Disparo no passado, recado vivo: é o caso do lembrete adiado no aparelho.
+            try await Self.writeReminderDirectly(
+                app: app, householdID: household.id, recadoID: pastFire,
+                eventAt: Self.wholeSecondDate(secondsFromNow: -86_400), remindOffsetSeconds: 900
+            )
+
+            let (_, membersB) = try await TestSupport.makeHouseholdWithMembers(app: app, count: 1)
+            let postedB = try await Self.postRecado(
+                app: app, bearer: membersB[0].token, text: "da outra casa", eventAt: eventAt, remindOffsetSeconds: 900
+            )
+            let foreign = try XCTUnwrap(postedB.dto?.id)
+
+            let asked = [live, deleted, archived, cleared, pastFire, withoutReminder, foreign, UUID(), live]
+            for bearer in [otherDevice.token, admin.token] {
+                let result = try await Self.postActiveReminders(app: app, bearer: bearer, recadoIDs: asked)
+                XCTAssertEqual(result.status, .ok)
+                XCTAssertEqual(
+                    result.response?.activeRecadoIDs, [live, pastFire],
+                    "só recado da casa, existente, não arquivado e com lembrete — mesma resposta para qualquer papel, na ordem pedida, sem repetição"
+                )
+            }
+        }
+    }
+
+    func testActiveRemindersRejectsListAboveTheCapWithTypedError() async throws {
+        try await TestSupport.withApp { app in
+            let (_, members) = try await TestSupport.makeHouseholdWithMembers(app: app, count: 1)
+            let bearer = members[0].token
+            let tooMany = (0...ActiveReminderLookupRequest.maxRecadoIDs).map { _ in UUID() }
+
+            let rejected = try await Self.postActiveReminders(app: app, bearer: bearer, recadoIDs: tooMany)
+            XCTAssertEqual(rejected.status, .badRequest)
+            XCTAssertEqual(rejected.error?.code, .validation)
+
+            let atCap = try await Self.postActiveReminders(
+                app: app, bearer: bearer, recadoIDs: Array(tooMany.prefix(ActiveReminderLookupRequest.maxRecadoIDs))
+            )
+            XCTAssertEqual(atCap.status, .ok)
+            XCTAssertEqual(atCap.response?.activeRecadoIDs, [])
+        }
+    }
+
+    func testActiveRemindersWithEmptyListAnswersEmpty() async throws {
+        try await TestSupport.withApp { app in
+            let (_, members) = try await TestSupport.makeHouseholdWithMembers(app: app, count: 1)
+
+            let result = try await Self.postActiveReminders(app: app, bearer: members[0].token, recadoIDs: [])
+
+            XCTAssertEqual(result.status, .ok)
+            XCTAssertEqual(result.response?.activeRecadoIDs, [])
+        }
+    }
+
     // MARK: Task 2 — edição com semântica de presença
 
     func testUpdateWithoutReminderKeysPreservesStoredReminder() async throws {

@@ -24,6 +24,8 @@ private struct ReminderValidationError: Error {}
 /// `POST /api/v1/recados`, `GET /api/v1/recados`, `PATCH /api/v1/recados/:recadoID`,
 /// `DELETE /api/v1/recados/:recadoID` — plano 02-01 (MURAL-01 parte texto, MURAL-05),
 /// menções estruturadas + fan-out de push por menção plano 02-02 (MURAL-02, MURAL-03).
+/// `POST /api/v1/recados/reminders/active` (A10) responde quais dos lembretes pendentes num
+/// aparelho ainda pertencem a recado vivo da casa, para o aparelho podar os que não valem mais.
 ///
 /// Toda rota deste controller roda atrás de `HouseholdContextMiddleware`: não existe aqui o
 /// caso de bootstrap sem casa que `HouseholdController.create`/`join` têm — um recado só
@@ -98,6 +100,9 @@ struct RecadoController: RouteCollection {
         scoped.delete(":recadoID", "pin", use: unpin)
         // D-15: arquivar — mesma linha de defesa autor-ou-admin das rotas de fixação.
         scoped.put(":recadoID", "archive", use: archive)
+        // A10: o aparelho pergunta quais dos lembretes pendentes nele continuam vivos. Mesmo
+        // molde de `POST photos/urls` (componentes constantes, sem disputa com `:recadoID`).
+        scoped.post("reminders", "active", use: activeReminders)
         // Grupo admin derivado de `scoped` (que já carrega MentionPushDispatchMiddleware e
         // HouseholdContextMiddleware) — derivado de `authenticated`, `req.householdContext`
         // ainda seria nulo na hora da checagem de papel e o middleware negaria tudo com 403.
@@ -927,6 +932,42 @@ struct RecadoController: RouteCollection {
             ))
         }
         return try Self.jsonResponse(dtos, status: .ok)
+    }
+
+    // MARK: POST /api/v1/recados/reminders/active
+
+    /// A10 — dos ids pedidos, quais são recados desta casa que existem, não estão arquivados e
+    /// têm o par de lembrete. Sem filtro de horário (o adiamento vive depois do disparo) e sem
+    /// distinção de papel: apagado e arquivado respondem igual, então a rota não revela se um
+    /// recado só foi arquivado. Teto de tamanho validado antes de qualquer consulta.
+    @Sendable
+    func activeReminders(req: Request) async throws -> Response {
+        guard let context = req.householdContext else {
+            throw Abort(.forbidden)
+        }
+        let body = try req.content.decode(ActiveReminderLookupRequest.self)
+        guard body.recadoIDs.count <= ActiveReminderLookupRequest.maxRecadoIDs else {
+            return try Self.errorResponse(
+                code: .validation,
+                message: "A lista de recados excede o tamanho máximo permitido.",
+                status: .badRequest
+            )
+        }
+        guard !body.recadoIDs.isEmpty else {
+            return try Self.jsonResponse(ActiveReminderLookupResponse(activeRecadoIDs: []), status: .ok)
+        }
+
+        let rows = try await Recado.query(on: req.scopedDB)
+            .filter(\.$household.$id == context.householdID)
+            .filter(\.$id ~~ body.recadoIDs)
+            .filter(\.$archivedAt == nil)
+            .filter(\.$eventAt != nil)
+            .filter(\.$remindOffsetSeconds != nil)
+            .all()
+        let active = Set(try rows.map { try $0.requireID() })
+        var seen = Set<UUID>()
+        let ordered = body.recadoIDs.filter { active.contains($0) && seen.insert($0).inserted }
+        return try Self.jsonResponse(ActiveReminderLookupResponse(activeRecadoIDs: ordered), status: .ok)
     }
 
     // MARK: Mapeamento Recado → RecadoDTO
