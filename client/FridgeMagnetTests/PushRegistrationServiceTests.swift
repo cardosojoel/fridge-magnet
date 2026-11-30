@@ -96,15 +96,31 @@ actor PushTestTransport: APIClientTransport {
 /// Fake de `PushAuthorizationRequesting` — nenhum teste toca o prompt real do sistema.
 actor FakeAuthorizationRequester: PushAuthorizationRequesting {
     private var result: Result<Bool, Error>
+    private let status: UNAuthorizationStatus
     private(set) var requestCount = 0
 
-    init(result: Result<Bool, Error> = .success(true)) {
+    init(result: Result<Bool, Error> = .success(true), status: UNAuthorizationStatus = .notDetermined) {
         self.result = result
+        self.status = status
     }
 
     func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool {
         requestCount += 1
         return try result.get()
+    }
+
+    func pushAuthorizationStatus() async -> UNAuthorizationStatus {
+        status
+    }
+}
+
+/// Registro remoto falso — conta quantas vezes o app pediu um token ao sistema.
+@MainActor
+final class FakeRemoteNotificationRegistrar: RemoteNotificationRegistering {
+    private(set) var registerCount = 0
+
+    func registerForRemoteNotifications() {
+        registerCount += 1
     }
 }
 
@@ -120,6 +136,13 @@ actor FakeBackoffSleeper: PushBackoffSleeping {
 
 @MainActor
 final class PushRegistrationServiceTests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        KeychainTokenStore.delete()
+        UserDefaults.standard.removeObject(forKey: "com.fridgemagnet.push.lastKnownApnsTokenHex")
+        UserDefaults.standard.removeObject(forKey: "com.fridgemagnet.push.primerShown")
+    }
+
     override func tearDown() {
         KeychainTokenStore.delete()
         UserDefaults.standard.removeObject(forKey: "com.fridgemagnet.push.lastKnownApnsTokenHex")
@@ -131,12 +154,19 @@ final class PushRegistrationServiceTests: XCTestCase {
 
     private func makeService(
         transport: PushTestTransport,
-        authorizationResult: Result<Bool, Error> = .success(true)
+        authorizationResult: Result<Bool, Error> = .success(true),
+        authorizationStatus: UNAuthorizationStatus = .notDetermined,
+        remoteRegistrar: FakeRemoteNotificationRegistrar? = nil
     ) -> (PushRegistrationService, APIClient, FakeAuthorizationRequester, FakeBackoffSleeper) {
         let client = APIClient(transport: transport, baseURL: url())
-        let requester = FakeAuthorizationRequester(result: authorizationResult)
+        let requester = FakeAuthorizationRequester(result: authorizationResult, status: authorizationStatus)
         let sleeper = FakeBackoffSleeper()
-        let service = PushRegistrationService(apiClient: client, notificationCenter: requester, sleeper: sleeper)
+        let service = PushRegistrationService(
+            apiClient: client,
+            notificationCenter: requester,
+            sleeper: sleeper,
+            remoteRegistrar: remoteRegistrar ?? FakeRemoteNotificationRegistrar()
+        )
         return (service, client, requester, sleeper)
     }
 
@@ -276,5 +306,91 @@ final class PushRegistrationServiceTests: XCTestCase {
         service.markPrimerShown()
 
         XCTAssertEqual(sessionStore.state, .inHousehold, "recusar o primer nunca altera o estado do roteador")
+    }
+
+    // MARK: - A16: token novo a cada abertura
+
+    func testOpeningWithGrantedPermissionAsksSystemForToken() async {
+        let registrar = FakeRemoteNotificationRegistrar()
+        let (service, _, requester, _) = makeService(
+            transport: PushTestTransport(), authorizationStatus: .authorized, remoteRegistrar: registrar
+        )
+
+        await service.refreshRemoteRegistration()
+
+        XCTAssertEqual(registrar.registerCount, 1)
+        let prompts = await requester.requestCount
+        XCTAssertEqual(prompts, 0, "abrir o app nunca mostra o pedido de permissão")
+    }
+
+    func testPermissionTurnedOnInSettingsAfterDenialRegistersOnNextOpening() async {
+        let deniedRegistrar = FakeRemoteNotificationRegistrar()
+        let (deniedService, _, _, _) = makeService(
+            transport: PushTestTransport(), authorizationStatus: .denied, remoteRegistrar: deniedRegistrar
+        )
+        await deniedService.refreshRemoteRegistration()
+        XCTAssertEqual(deniedRegistrar.registerCount, 0, "recusado: nada a pedir ao sistema")
+
+        // A pessoa ligou em Ajustes e voltou ao app.
+        let grantedRegistrar = FakeRemoteNotificationRegistrar()
+        let (grantedService, _, _, _) = makeService(
+            transport: PushTestTransport(), authorizationStatus: .authorized, remoteRegistrar: grantedRegistrar
+        )
+        await grantedService.refreshRemoteRegistration()
+        XCTAssertEqual(grantedRegistrar.registerCount, 1)
+    }
+
+    func testProvisionalPermissionRegisters() async {
+        let registrar = FakeRemoteNotificationRegistrar()
+        let (service, _, _, _) = makeService(
+            transport: PushTestTransport(), authorizationStatus: .provisional, remoteRegistrar: registrar
+        )
+
+        await service.refreshRemoteRegistration()
+
+        XCTAssertEqual(registrar.registerCount, 1)
+    }
+
+    func testUndecidedPermissionNeitherRegistersNorPrompts() async {
+        let registrar = FakeRemoteNotificationRegistrar()
+        let (service, _, requester, _) = makeService(
+            transport: PushTestTransport(), authorizationStatus: .notDetermined, remoteRegistrar: registrar
+        )
+
+        await service.refreshRemoteRegistration()
+
+        XCTAssertEqual(registrar.registerCount, 0)
+        let prompts = await requester.requestCount
+        XCTAssertEqual(prompts, 0, "o primer continua sendo o único caminho até o pedido do sistema")
+        XCTAssertFalse(service.hasShownPrimer)
+    }
+
+    func testEveryOpeningAsksAgain() async {
+        let registrar = FakeRemoteNotificationRegistrar()
+        let (service, _, _, _) = makeService(
+            transport: PushTestTransport(), authorizationStatus: .authorized, remoteRegistrar: registrar
+        )
+
+        await service.refreshRemoteRegistration()
+        await service.refreshRemoteRegistration()
+
+        XCTAssertEqual(registrar.registerCount, 2, "o token pode mudar; cada abertura pede o atual")
+    }
+
+    func testGrantInPrimerAsksSystemForTokenAndDenialDoesNot() async {
+        let grantRegistrar = FakeRemoteNotificationRegistrar()
+        let (grantService, _, _, _) = makeService(
+            transport: PushTestTransport(), authorizationResult: .success(true), remoteRegistrar: grantRegistrar
+        )
+        _ = await grantService.requestAuthorization()
+        XCTAssertEqual(grantRegistrar.registerCount, 1)
+
+        UserDefaults.standard.removeObject(forKey: "com.fridgemagnet.push.primerShown")
+        let denyRegistrar = FakeRemoteNotificationRegistrar()
+        let (denyService, _, _, _) = makeService(
+            transport: PushTestTransport(), authorizationResult: .success(false), remoteRegistrar: denyRegistrar
+        )
+        _ = await denyService.requestAuthorization()
+        XCTAssertEqual(denyRegistrar.registerCount, 0)
     }
 }

@@ -15,10 +15,33 @@ import AppKit
 /// já satisfaz esta assinatura, então não precisa de nenhum wrapper em produção.
 protocol PushAuthorizationRequesting: Sendable {
     func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool
+    /// Estado atual da permissão de notificação, sem mostrar nada à pessoa.
+    func pushAuthorizationStatus() async -> UNAuthorizationStatus
 }
 
 extension UNUserNotificationCenter: @retroactive @unchecked Sendable {}
-extension UNUserNotificationCenter: PushAuthorizationRequesting {}
+extension UNUserNotificationCenter: PushAuthorizationRequesting {
+    func pushAuthorizationStatus() async -> UNAuthorizationStatus {
+        await notificationSettings().authorizationStatus
+    }
+}
+
+/// Pedido de token ao sistema — injetável para os testes contarem as chamadas sem tocar no
+/// sistema de verdade.
+@MainActor
+protocol RemoteNotificationRegistering {
+    func registerForRemoteNotifications()
+}
+
+struct SystemRemoteNotificationRegistrar: RemoteNotificationRegistering {
+    func registerForRemoteNotifications() {
+        #if os(iOS)
+        UIApplication.shared.registerForRemoteNotifications()
+        #elseif os(macOS)
+        NSApplication.shared.registerForRemoteNotifications()
+        #endif
+    }
+}
 
 /// Espera entre tentativas de registro — injetável para `PushRegistrationServiceTests` não
 /// esperarem segundos de verdade (2s/8s reais tornariam a suíte lenta e não é isso que o
@@ -81,6 +104,7 @@ final class PushRegistrationService {
 
     private let notificationCenter: any PushAuthorizationRequesting
     private let sleeper: PushBackoffSleeping
+    private let remoteRegistrar: any RemoteNotificationRegistering
 
     /// "Nem 1, nem infinitas" (must_have do plano 01-12) — exatamente 3 tentativas por
     /// invocação de registro.
@@ -92,11 +116,13 @@ final class PushRegistrationService {
     init(
         apiClient: APIClient,
         notificationCenter: any PushAuthorizationRequesting = UNUserNotificationCenter.current(),
-        sleeper: PushBackoffSleeping = RealPushBackoffSleeper()
+        sleeper: PushBackoffSleeping = RealPushBackoffSleeper(),
+        remoteRegistrar: any RemoteNotificationRegistering = SystemRemoteNotificationRegistrar()
     ) {
         self.apiClient = apiClient
         self.notificationCenter = notificationCenter
         self.sleeper = sleeper
+        self.remoteRegistrar = remoteRegistrar
 
         // Mesmo padrão já estabelecido por `SessionStore.init` para `setSessionExpiredHandler`
         // — o `actor` só aceita a gravação do handler de dentro de um contexto assíncrono.
@@ -139,11 +165,7 @@ final class PushRegistrationService {
     }
 
     private func beginRemoteRegistration() {
-        #if os(iOS)
-        UIApplication.shared.registerForRemoteNotifications()
-        #elseif os(macOS)
-        NSApplication.shared.registerForRemoteNotifications()
-        #endif
+        remoteRegistrar.registerForRemoteNotifications()
     }
 
     // MARK: - Delegate hooks (`AppDelegate`/`NSApplicationDelegateAdaptor`, `FridgeMagnetApp.swift`)
@@ -174,6 +196,31 @@ final class PushRegistrationService {
     func resumePendingRegistrationIfNeeded() async {
         guard let hexToken = PushDeviceTokenStore.read() else { return }
         await performRegistration(hexToken: hexToken)
+    }
+
+    // MARK: - A cada abertura com casa (achado A16)
+
+    /// Chamado por `RootView` ao chegar à casa e a cada volta do app para o primeiro plano.
+    /// Com permissão concedida (inclusive a que a pessoa ligou depois em Ajustes), pede ao
+    /// sistema o token atual — ele chega por `registerDeviceToken(_:)` e segue o registro de
+    /// sempre. Sem permissão decidida, não faz nada: o pedido do sistema só sai pelo primer.
+    func refreshRemoteRegistration() async {
+        let status = await notificationCenter.pushAuthorizationStatus()
+        guard Self.allowsRemoteRegistration(status) else { return }
+        remoteRegistrar.registerForRemoteNotifications()
+    }
+
+    static func allowsRemoteRegistration(_ status: UNAuthorizationStatus) -> Bool {
+        switch status {
+        case .authorized, .provisional:
+            return true
+        #if os(iOS)
+        case .ephemeral:
+            return true
+        #endif
+        default:
+            return false
+        }
     }
 
     /// Handler registrado em `APIClient.setSessionEstablishedHandler` — dispara a cada login

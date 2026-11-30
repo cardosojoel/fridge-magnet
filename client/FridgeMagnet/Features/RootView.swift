@@ -41,6 +41,7 @@ struct RootView: View {
     @State private var isNotificationPrimerPresented = false
     /// Tema escolhido neste aparelho (azul ou rosa); ausente até alguém escolher.
     @AppStorage(FMThemePreference.storageKey) private var storedTheme: MDTheme?
+    @Environment(\.scenePhase) private var scenePhase
 
     init(pushRegistrationService: PushRegistrationService = PushRegistrationService(apiClient: APIClient())) {
         _pushRegistrationService = State(initialValue: pushRegistrationService)
@@ -74,6 +75,14 @@ struct RootView: View {
             if newState == .inHousehold, !pushRegistrationService.hasShownPrimer {
                 isNotificationPrimerPresented = true
             }
+            if newState == .inHousehold {
+                Task { await pushRegistrationService.refreshRemoteRegistration() }
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // Quem ligou as notificações em Ajustes volta para o app e já sai com token novo.
+            guard phase == .active, sessionStore.state == .inHousehold else { return }
+            Task { await pushRegistrationService.refreshRemoteRegistration() }
         }
         .sheet(isPresented: $isNotificationPrimerPresented) {
             NotificationPrimerView(pushRegistrationService: pushRegistrationService)
