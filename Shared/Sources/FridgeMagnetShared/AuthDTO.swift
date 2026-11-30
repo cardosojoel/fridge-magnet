@@ -71,12 +71,16 @@ public struct RefreshRequest: Codable, Sendable {
 }
 
 /// Corpo de `POST /api/v1/auth/logout` (plano 01-04) — marca o refresh token como
-/// revogado no servidor (D-11), não só no dispositivo.
+/// revogado no servidor (D-11), não só no dispositivo. `apnsToken` é o token de push deste
+/// aparelho, quando o app conhece um: o servidor desliga os avisos dele para a conta que
+/// saiu. Opcional — ausente no JSON vira `nil`, e o logout só revoga.
 public struct LogoutRequest: Codable, Sendable {
     public var refreshToken: String
+    public var apnsToken: String?
 
-    public init(refreshToken: String) {
+    public init(refreshToken: String, apnsToken: String? = nil) {
         self.refreshToken = refreshToken
+        self.apnsToken = apnsToken
     }
 }
 

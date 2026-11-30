@@ -108,18 +108,28 @@ struct SessionService {
         }
     }
 
-    /// Marca `revoked_at` da linha correspondente. Idempotente e sempre silencioso — exista
-    /// o token ou não, `revoke` nunca lança, para não vazar ao chamador se um logout já
-    /// havia acontecido antes.
-    func revoke(presentedToken: String, on database: any Database) async throws {
+    /// Marca `revoked_at` da linha correspondente. Idempotente e silencioso para quem chama a
+    /// rota — exista o token ou não, a resposta HTTP é a mesma. Devolve o `user_id` só quando
+    /// o token apresentado estava vivo (não revogado e não vencido): é a única credencial que
+    /// o logout aceita para desligar o aparelho de alguém (achado A1).
+    @discardableResult
+    func revoke(presentedToken: String, on database: any Database) async throws -> UUID? {
         let tokenHash = Self.hash(presentedToken)
         guard let sql = database as? SQLDatabase else {
             fatalError("SessionService.revoke exige um SQLDatabase (FluentSQL escape hatch)")
         }
-        try await sql.raw("""
+        guard let row = try await sql.raw("""
             UPDATE refresh_tokens SET revoked_at = now()
             WHERE token_hash = \(bind: tokenHash) AND revoked_at IS NULL
-            """).run()
+            RETURNING user_id, (expires_at > now()) AS still_valid
+            """).first()
+        else {
+            return nil
+        }
+        guard try row.decode(column: "still_valid", as: Bool.self) else {
+            return nil
+        }
+        return try row.decode(column: "user_id", as: UUID.self)
     }
 
     /// Revoga toda a família de um refresh token roubado/reapresentado — chamada só por

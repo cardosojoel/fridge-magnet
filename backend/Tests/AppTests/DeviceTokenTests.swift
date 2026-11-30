@@ -136,6 +136,36 @@ final class DeviceTokenTests: XCTestCase {
         }
     }
 
+    private static func loginWithApple(app: Application) async throws -> SessionResponse {
+        let identityToken = try await TestSupport.makeAppleIdentityToken(subject: UUID().uuidString)
+        var captured: SessionResponse?
+        try await app.testable().test(
+            .POST, "/api/v1/auth/session",
+            beforeRequest: { (req: inout XCTHTTPRequest) async throws in
+                try req.content.encode(SessionRequest(provider: .apple, identityToken: identityToken), as: .json)
+            },
+            afterResponse: { (res: XCTHTTPResponse) async throws in
+                XCTAssertEqual(res.status, .ok)
+                captured = try res.content.decode(SessionResponse.self)
+            }
+        )
+        return try XCTUnwrap(captured)
+    }
+
+    private static func postLogout(app: Application, refreshToken: String, apnsToken: String?) async throws -> HTTPStatus {
+        var capturedStatus: HTTPStatus = .internalServerError
+        try await app.testable().test(
+            .POST, "/api/v1/auth/logout",
+            beforeRequest: { (req: inout XCTHTTPRequest) async throws in
+                try req.content.encode(LogoutRequest(refreshToken: refreshToken, apnsToken: apnsToken), as: .json)
+            },
+            afterResponse: { (res: XCTHTTPResponse) async throws in
+                capturedStatus = res.status
+            }
+        )
+        return capturedStatus
+    }
+
     private static func fetchMembers(app: Application, bearer: String) async throws -> [MemberDTO] {
         var captured: [MemberDTO]?
         try await app.testable().test(
@@ -772,6 +802,72 @@ final class DeviceTokenTests: XCTestCase {
                 app: app, householdID: nil, userID: maria.userID, apnsToken: token
             )
             XCTAssertEqual(underMaria, 0)
+        }
+    }
+
+    // MARK: A1 — logout desliga o aparelho
+
+    func testLogoutWithDeviceTokenTurnsOffThatDeviceOnly() async throws {
+        try await TestSupport.withApp { app in
+            let session = try await Self.loginWithApple(app: app)
+            let household = try await Self.postHousehold(app: app, bearer: session.accessToken)
+            let ipad = "device-token-logout-ipad"
+            let iphone = "device-token-logout-iphone"
+            for token in [ipad, iphone] {
+                let registered = try await Self.postDevice(
+                    app: app, bearer: session.accessToken,
+                    body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+                )
+                XCTAssertEqual(registered.status, .created)
+            }
+
+            let status = try await Self.postLogout(app: app, refreshToken: session.refreshToken, apnsToken: ipad)
+            XCTAssertEqual(status, .noContent)
+
+            let ipadRows = try await Self.countDeviceTokenRows(app: app, householdID: household.id, apnsToken: ipad)
+            XCTAssertEqual(ipadRows, 0, "o aparelho que saiu da conta para de receber avisos")
+            let iphoneRows = try await Self.countDeviceTokenRows(app: app, householdID: household.id, apnsToken: iphone)
+            XCTAssertEqual(iphoneRows, 1, "os outros aparelhos da pessoa continuam recebendo")
+        }
+    }
+
+    func testLogoutNeverTurnsOffAnotherUsersDevice() async throws {
+        try await TestSupport.withApp { app in
+            let session = try await Self.loginWithApple(app: app)
+            _ = try await Self.postHousehold(app: app, bearer: session.accessToken, name: "Casa X")
+            let other = try await Self.makeUserAndToken(app: app, displayName: "Outra pessoa")
+            let otherHousehold = try await Self.postHousehold(app: app, bearer: other.token, name: "Casa Y")
+            let otherToken = "device-token-someone-else"
+            _ = try await Self.postDevice(
+                app: app, bearer: other.token,
+                body: DeviceRegistrationRequest(apnsToken: otherToken, platform: .ios, environment: .sandbox)
+            )
+
+            let status = try await Self.postLogout(app: app, refreshToken: session.refreshToken, apnsToken: otherToken)
+            XCTAssertEqual(status, .noContent)
+
+            let rows = try await Self.countDeviceTokenRows(app: app, householdID: otherHousehold.id, apnsToken: otherToken)
+            XCTAssertEqual(rows, 1, "o logout de uma conta nunca desliga o aparelho de outra")
+        }
+    }
+
+    func testLogoutWithAlreadyRevokedSessionKeepsDevice() async throws {
+        try await TestSupport.withApp { app in
+            let session = try await Self.loginWithApple(app: app)
+            let household = try await Self.postHousehold(app: app, bearer: session.accessToken)
+            let token = "device-token-revoked-session"
+            _ = try await Self.postDevice(
+                app: app, bearer: session.accessToken,
+                body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+            )
+
+            let first = try await Self.postLogout(app: app, refreshToken: session.refreshToken, apnsToken: nil)
+            XCTAssertEqual(first, .noContent)
+            let second = try await Self.postLogout(app: app, refreshToken: session.refreshToken, apnsToken: token)
+            XCTAssertEqual(second, .noContent)
+
+            let rows = try await Self.countDeviceTokenRows(app: app, householdID: household.id, apnsToken: token)
+            XCTAssertEqual(rows, 1, "refresh token já revogado não é credencial para desligar aparelho")
         }
     }
 }
