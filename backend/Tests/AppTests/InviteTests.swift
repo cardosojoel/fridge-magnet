@@ -1,5 +1,6 @@
 @testable import App
 import Fluent
+import FluentSQL
 import Foundation
 import FridgeMagnetShared
 import XCTVapor
@@ -259,6 +260,48 @@ final class InviteTests: XCTestCase {
         return coAdmin
     }
 
+    /// Segura a trava da linha da casa (o mesmo `SELECT ... FOR UPDATE` de
+    /// `lockHouseholdRow`) numa transação própria, pela conexão do papel de runtime com o
+    /// contexto da casa, dispara `blockedRequest` e espera em `pg_locks` até ele ficar parado
+    /// atrás desta transação. Ainda com a trava, roda `beforeReleasing` na mesma transação e
+    /// confirma; só então devolve o resultado do pedido. É o que fixa, sem depender de sorte,
+    /// a ordem "o pedido passou pela primeira leitura, a mudança foi confirmada enquanto ele
+    /// esperava a trava, e ele continuou depois".
+    private static func whileHoldingHouseholdLock<R: Sendable>(
+        app: Application,
+        householdID: UUID,
+        blockedRequest: @escaping @Sendable () async throws -> R,
+        beforeReleasing: @escaping @Sendable (any SQLDatabase) async throws -> Void
+    ) async throws -> R {
+        let pending = try await TestSupport.withAppRoleConnection(app: app, householdID: householdID) { sql in
+            let locked = try await sql.raw("""
+                SELECT id FROM households WHERE id = \(bind: householdID) FOR UPDATE
+                """).first()
+            XCTAssertNotNil(locked, "a transação do teste precisa segurar a trava da casa")
+
+            let request = Task { try await blockedRequest() }
+            var waiting = false
+            for _ in 0..<1_000 {
+                let row = try await sql.raw("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM pg_catalog.pg_locks l
+                        WHERE NOT l.granted
+                          AND pg_catalog.pg_backend_pid() = ANY (pg_catalog.pg_blocking_pids(l.pid))
+                    ) AS waiting
+                    """).first()
+                if try row?.decode(column: "waiting", as: Bool.self) == true {
+                    waiting = true
+                    break
+                }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTAssertTrue(waiting, "o pedido precisa ficar parado na trava da casa antes da mudança")
+            try await beforeReleasing(sql)
+            return request
+        }
+        return try await pending.value
+    }
+
     // MARK: POST /api/v1/households/current/invites
 
     func testCreateInviteAsAdminReturnsSixCharacterCodeAndSevenDayExpiry() async throws {
@@ -456,6 +499,42 @@ final class InviteTests: XCTestCase {
                 result.dtos?.count, 0,
                 "sem convite vivo a lista vem vazia — é o sinal para a folha gerar um novo"
             )
+        }
+    }
+
+    /// Review Focus 3, sem o filtro do handler: `household_invites` é a única tabela com RLS
+    /// sem `FORCE`, e os testes por HTTP passam pelo `.filter(\.$household.$id == ...)` de
+    /// `listInvites` e de `revokeLiveInvites`, que esconderia uma policy quebrada. Aqui o
+    /// papel de runtime, com o contexto da casa A, consulta e atualiza a tabela direto.
+    func testInvitePolicyAloneKeepsEachHouseholdOutOfTheOthersInvites() async throws {
+        try await TestSupport.withApp { app in
+            let adminA = try await Self.makeUserAndToken(app: app, displayName: "Admin A")
+            let casaA = try await Self.postHousehold(app: app, bearer: adminA.token, name: "Casa A")
+            let inviteA = try await Self.postInvite(app: app, bearer: adminA.token)
+            let codeA = try XCTUnwrap(inviteA.dto?.code)
+            let adminB = try await Self.makeUserAndToken(app: app, displayName: "Admin B")
+            let casaB = try await Self.postHousehold(app: app, bearer: adminB.token, name: "Casa B")
+            let inviteB = try await Self.postInvite(app: app, bearer: adminB.token)
+            let codeB = try XCTUnwrap(inviteB.dto?.code)
+
+            let seenFromA = try await TestSupport.withAppRoleConnection(app: app, householdID: casaA.id) { sql in
+                let foreign = try await sql.raw("""
+                    SELECT code FROM household_invites WHERE household_id = \(bind: casaB.id)
+                    """).all()
+                XCTAssertEqual(foreign.count, 0, "o convite da casa B não aparece nem pedido pelo id da casa")
+                try await sql.raw("UPDATE household_invites SET revoked_at = now()").run()
+                return try await sql.raw("SELECT code FROM household_invites").all()
+                    .map { try $0.decode(column: "code", as: String.self) }
+            }
+            XCTAssertEqual(seenFromA, [codeA], "sem WHERE, a casa A só enxerga o próprio convite")
+
+            // Conferido pela conexão do dono, que não passa pela policy desta tabela.
+            let afterUpdate = try await HouseholdInvite.query(on: app.db(.owner))
+                .filter(\.$code ~~ [codeA, codeB])
+                .all()
+            let revokedByCode = Dictionary(uniqueKeysWithValues: afterUpdate.map { ($0.code, $0.revokedAt != nil) })
+            XCTAssertEqual(revokedByCode[codeA], true, "o UPDATE sem WHERE rodou na casa A")
+            XCTAssertEqual(revokedByCode[codeB], false, "e não alcançou o convite da casa B")
         }
     }
 
@@ -721,6 +800,79 @@ final class InviteTests: XCTestCase {
                 let count = try await Self.memberCount(app: app, bearer: admin.token)
                 XCTAssertEqual(count, 1, "rodada \(round): só o Admin fica")
             }
+        }
+    }
+
+    /// Ramo da segunda leitura do convite em `join`, com ordem fixa: quem nunca foi membro
+    /// passa pela primeira leitura (código válido) e pela checagem de membro, e fica parado na
+    /// trava da casa; enquanto isso os convites são revogados e confirmados. Sem a segunda
+    /// leitura, o `join` conta e insere depois do commit da revogação.
+    func testJoinWaitingOnTheHouseholdLockSeesTheRevocationConfirmedMeanwhile() async throws {
+        try await TestSupport.withApp { app in
+            let admin = try await Self.makeUserAndToken(app: app, displayName: "Admin")
+            let household = try await Self.postHousehold(app: app, bearer: admin.token)
+            let invite = try await Self.postInvite(app: app, bearer: admin.token)
+            let code = try XCTUnwrap(invite.dto?.code)
+            let newcomer = try await Self.makeUserAndToken(app: app, displayName: "Recém-chegada")
+            let householdID = household.id
+            let newcomerToken = newcomer.token
+
+            let joined = try await Self.whileHoldingHouseholdLock(
+                app: app,
+                householdID: householdID,
+                blockedRequest: { try await Self.postJoin(app: app, bearer: newcomerToken, code: code) },
+                beforeReleasing: { sql in
+                    try await sql.raw("""
+                        UPDATE household_invites SET revoked_at = now()
+                        WHERE household_id = \(bind: householdID) AND revoked_at IS NULL
+                        """).run()
+                }
+            )
+
+            XCTAssertEqual(joined.status, .gone)
+            XCTAssertEqual(joined.error?.code, .inviteExpired)
+            let count = try await Self.memberCount(app: app, bearer: admin.token)
+            XCTAssertEqual(count, 1, "o join que esperou a trava não insere com o código já revogado")
+        }
+    }
+
+    /// Ramo da releitura do papel em `createInvite`, com ordem fixa: o pedido do coadmin passou
+    /// pelo middleware (que o leu como admin) e fica parado na trava da casa; enquanto isso a
+    /// filiação dele é apagada e confirmada. Sem a releitura, o INSERT rodaria depois do commit
+    /// e ele sairia com um código vivo que a revogação da remoção não alcançou.
+    func testCreateInviteWaitingOnTheHouseholdLockRereadsTheRequesterMembership() async throws {
+        try await TestSupport.withApp { app in
+            let admin = try await Self.makeUserAndToken(app: app, displayName: "Admin")
+            let household = try await Self.postHousehold(app: app, bearer: admin.token)
+            let invite = try await Self.postInvite(app: app, bearer: admin.token)
+            let code = try XCTUnwrap(invite.dto?.code)
+            let coAdmin = try await Self.makeCoAdmin(
+                app: app, adminToken: admin.token, code: code, displayName: "Coadmin"
+            )
+            let householdID = household.id
+            let coAdminID = coAdmin.id
+            let coAdminToken = coAdmin.token
+
+            let created = try await Self.whileHoldingHouseholdLock(
+                app: app,
+                householdID: householdID,
+                blockedRequest: { try await Self.postInvite(app: app, bearer: coAdminToken) },
+                beforeReleasing: { sql in
+                    try await sql.raw("""
+                        DELETE FROM household_members
+                        WHERE household_id = \(bind: householdID) AND user_id = \(bind: coAdminID)
+                        """).run()
+                }
+            )
+
+            XCTAssertEqual(created.status, .forbidden)
+            XCTAssertEqual(created.error?.code, .forbidden)
+            XCTAssertNil(created.dto)
+            let fromCoAdmin = try await HouseholdInvite.query(on: app.db(.owner))
+                .filter(\.$household.$id == householdID)
+                .filter(\.$createdBy.$id == coAdminID)
+                .count()
+            XCTAssertEqual(fromCoAdmin, 0, "quem deixou de ser membro enquanto esperava a trava não grava convite")
         }
     }
 
