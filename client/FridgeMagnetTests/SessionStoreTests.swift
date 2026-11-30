@@ -14,6 +14,31 @@ final class FakeAccountNotificationClearer: AccountNotificationClearing {
     }
 }
 
+/// Push do aparelho falso — conta as saídas e as voltas de conta que a sessão pediu e anota
+/// se a sessão ainda estava salva na hora da saída (prova que a saída vem antes do logout,
+/// que apaga a sessão no fim).
+@MainActor
+final class FakeDevicePushSession: DevicePushSession {
+    private let knownToken: String?
+    private(set) var signOutCount = 0
+    private(set) var resumeCount = 0
+    private(set) var sessionWasSavedAtSignOut: [Bool] = []
+
+    init(knownToken: String? = nil) {
+        self.knownToken = knownToken
+    }
+
+    func signOutDevice() -> String? {
+        signOutCount += 1
+        sessionWasSavedAtSignOut.append(KeychainTokenStore.read() != nil)
+        return knownToken
+    }
+
+    func resumeAfterSignIn() {
+        resumeCount += 1
+    }
+}
+
 /// Transporte deste arquivo: logout (204 ou sem rede) e a casa atual (200, 403 ou sem rede).
 private actor SessionStubTransport: APIClientTransport {
     enum HouseholdReply: Sendable {
@@ -50,6 +75,12 @@ private actor SessionStubTransport: APIClientTransport {
                 throw URLError(.notConnectedToInternet)
             }
         }
+        if path.hasSuffix("auth/session") {
+            let session = SessionResponse(
+                accessToken: "access", refreshToken: "refresh", expiresIn: 900, user: UserDTO(id: UUID())
+            )
+            return (try ServerWire.encoder.encode(session), Self.response(url, 200))
+        }
         fatalError("rota não esperada no teste: \(path)")
     }
 
@@ -84,17 +115,24 @@ final class SessionStoreTests: XCTestCase {
         super.tearDown()
     }
 
-    private func makeStore(transport: SessionStubTransport) -> (SessionStore, FakeAccountNotificationClearer) {
+    private func makeStore(
+        transport: SessionStubTransport,
+        devicePush: FakeDevicePushSession? = nil
+    ) -> (SessionStore, FakeAccountNotificationClearer) {
         let clearer = FakeAccountNotificationClearer()
         let client = APIClient(transport: transport, baseURL: URL(string: "http://test.local")!)
-        return (SessionStore(apiClient: client, notificationClearer: clearer), clearer)
+        let store = SessionStore(
+            apiClient: client,
+            notificationClearer: clearer,
+            devicePush: devicePush ?? FakeDevicePushSession()
+        )
+        return (store, clearer)
     }
 
     func testSignOutTellsServerWhichDeviceToTurnOffAndClearsLocalNotifications() async {
         KeychainTokenStore.save(TokenPair(accessToken: "access", refreshToken: "refresh-1"))
-        PushDeviceTokenStore.save("aabbccdd")
         let transport = SessionStubTransport()
-        let (store, clearer) = makeStore(transport: transport)
+        let (store, clearer) = makeStore(transport: transport, devicePush: FakeDevicePushSession(knownToken: "aabbccdd"))
 
         await store.signOut()
 
@@ -168,5 +206,61 @@ final class SessionStoreTests: XCTestCase {
 
         XCTAssertEqual(store.state, .inHousehold)
         XCTAssertEqual(clearer.clearCount, 0)
+    }
+
+    func testSignOutTurnsDevicePushOffBeforeTellingServer() async {
+        KeychainTokenStore.save(TokenPair(accessToken: "access", refreshToken: "refresh-7"))
+        let device = FakeDevicePushSession(knownToken: "aabbccdd")
+        let (store, _) = makeStore(transport: SessionStubTransport(), devicePush: device)
+
+        await store.signOut()
+
+        XCTAssertEqual(device.signOutCount, 1)
+        XCTAssertEqual(
+            device.sessionWasSavedAtSignOut, [true],
+            "o aparelho sai do sistema de avisos antes do logout, com ou sem rede"
+        )
+    }
+
+    func testOfflineSignOutStillTurnsDevicePushOff() async {
+        KeychainTokenStore.save(TokenPair(accessToken: "access", refreshToken: "refresh-8"))
+        let device = FakeDevicePushSession(knownToken: "aabbccdd")
+        let (store, _) = makeStore(transport: SessionStubTransport(logoutFails: true), devicePush: device)
+
+        await store.signOut()
+
+        XCTAssertEqual(device.signOutCount, 1, "sem rede o servidor não fica sabendo; o aparelho sai mesmo assim")
+        XCTAssertEqual(store.state, .signedOut)
+    }
+
+    func testSessionExpiryTurnsDevicePushOff() async {
+        let device = FakeDevicePushSession()
+        let (store, _) = makeStore(transport: SessionStubTransport(), devicePush: device)
+
+        await store.handleSessionExpired()
+
+        XCTAssertEqual(device.signOutCount, 1, "sessão que acabou: o aparelho não recebe mais avisos dela")
+    }
+
+    func testServerConfirmingNoHouseholdKeepsDevicePushOn() async {
+        KeychainTokenStore.save(TokenPair(accessToken: "access", refreshToken: "refresh-9"))
+        let device = FakeDevicePushSession()
+        let (store, _) = makeStore(transport: SessionStubTransport(householdReply: .noHousehold), devicePush: device)
+
+        await store.hydrate()
+
+        XCTAssertEqual(store.state, .needsHousehold)
+        XCTAssertEqual(device.signOutCount, 0, "quem saiu da casa continua logado e pode entrar em outra")
+    }
+
+    func testSignInResumesDevicePush() async throws {
+        let device = FakeDevicePushSession()
+        let (store, _) = makeStore(transport: SessionStubTransport(householdReply: .household), devicePush: device)
+
+        try await store.signIn(provider: .apple, identityToken: "tok", displayName: nil, gender: nil)
+
+        XCTAssertEqual(store.state, .inHousehold)
+        XCTAssertEqual(device.resumeCount, 1, "a conta que entra volta a poder registrar o aparelho")
+        XCTAssertEqual(device.signOutCount, 0)
     }
 }

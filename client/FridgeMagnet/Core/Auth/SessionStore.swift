@@ -15,10 +15,18 @@ final class SessionStore {
 
     private let apiClient: APIClient
     private let notificationClearer: any AccountNotificationClearing
+    /// Push do aparelho. Nulo só em previews e testes; no app, `RootView` passa o serviço de
+    /// push do `AppDelegate`.
+    private let devicePush: (any DevicePushSession)?
 
-    init(apiClient: APIClient = APIClient(), notificationClearer: (any AccountNotificationClearing)? = nil) {
+    init(
+        apiClient: APIClient = APIClient(),
+        notificationClearer: (any AccountNotificationClearing)? = nil,
+        devicePush: (any DevicePushSession)? = nil
+    ) {
         self.apiClient = apiClient
         self.notificationClearer = notificationClearer ?? RecadoReminderScheduler()
+        self.devicePush = devicePush
         let client = apiClient
         // O closure registrado em `APIClient` (um `actor`) vive tanto quanto ele — precisa
         // capturar `self` fraco para não criar um ciclo de retenção com `SessionStore`, que
@@ -52,23 +60,32 @@ final class SessionStore {
             displayName: displayName,
             gender: gender
         )
+        devicePush?.resumeAfterSignIn()
         currentUser = response.user
         await resolveHouseholdState(fallbackHadHousehold: response.household != nil)
     }
 
-    /// D-11: o servidor decide o logout. Leva o token de push deste aparelho para o servidor
-    /// parar de mandar avisos para cá, quando o aparelho conhece um.
+    /// D-11: o servidor decide o logout. Antes da chamada de rede, o aparelho sai do sistema
+    /// de avisos e esquece o token (com ou sem rede, decisão do Joel de 29/11/2026); o token
+    /// vai no logout para o servidor parar de mandar avisos para este aparelho.
     func signOut() async {
-        await apiClient.logout(apnsToken: PushDeviceTokenStore.read())
-        await handleSessionExpired()
+        let deviceToken = devicePush?.signOutDevice()
+        await apiClient.logout(apnsToken: deviceToken)
+        await endLocalSession()
     }
 
     /// Sinalizado por `APIClient` quando uma renovação de 401 falha (refresh ausente,
     /// expirado ou revogado) — a única forma de `.signedOut` acontecer depois do app já ter
-    /// mostrado uma tela autenticada — e chamado por `signOut()`. A conta deixou de valer
-    /// aqui: some também tudo o que ela tinha na Central de Notificações e nos lembretes
-    /// pendentes.
+    /// mostrado uma tela autenticada. O aparelho também sai do sistema de avisos: sem sessão,
+    /// não há como avisar o servidor.
     func handleSessionExpired() async {
+        _ = devicePush?.signOutDevice()
+        await endLocalSession()
+    }
+
+    /// A conta deixou de valer aqui: some também tudo o que ela tinha na Central de
+    /// Notificações e nos lembretes pendentes.
+    private func endLocalSession() async {
         currentUser = nil
         household = nil
         state = .signedOut

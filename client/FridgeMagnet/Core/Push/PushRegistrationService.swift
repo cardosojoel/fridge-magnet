@@ -31,6 +31,7 @@ extension UNUserNotificationCenter: PushAuthorizationRequesting {
 @MainActor
 protocol RemoteNotificationRegistering {
     func registerForRemoteNotifications()
+    func unregisterForRemoteNotifications()
 }
 
 struct SystemRemoteNotificationRegistrar: RemoteNotificationRegistering {
@@ -41,7 +42,28 @@ struct SystemRemoteNotificationRegistrar: RemoteNotificationRegistering {
         NSApplication.shared.registerForRemoteNotifications()
         #endif
     }
+
+    func unregisterForRemoteNotifications() {
+        #if os(iOS)
+        UIApplication.shared.unregisterForRemoteNotifications()
+        #elseif os(macOS)
+        NSApplication.shared.unregisterForRemoteNotifications()
+        #endif
+    }
 }
+
+/// O que a sessão pede ao push do aparelho quando a conta sai daqui (logout ou sessão que
+/// acabou) e quando a próxima conta entra.
+@MainActor
+protocol DevicePushSession: AnyObject {
+    /// Devolve o token que o aparelho conhecia (para o logout levar), apaga-o, para todo
+    /// registro em andamento e desregistra o aparelho no sistema de avisos.
+    func signOutDevice() -> String?
+    /// A próxima conta entrou: o aparelho volta a poder ser registrado.
+    func resumeAfterSignIn()
+}
+
+extension PushRegistrationService: DevicePushSession {}
 
 /// Espera entre tentativas de registro — injetável para `PushRegistrationServiceTests` não
 /// esperarem segundos de verdade (2s/8s reais tornariam a suíte lenta e não é isso que o
@@ -69,6 +91,12 @@ enum PushDeviceTokenStore {
 
     static func read() -> String? {
         UserDefaults.standard.string(forKey: key)
+    }
+
+    /// Chamado quando o aparelho é desregistrado: depois disso o valor guardado não vale
+    /// mais, e o próximo token vem do sistema.
+    static func clear() {
+        UserDefaults.standard.removeObject(forKey: key)
     }
 }
 
@@ -105,6 +133,11 @@ final class PushRegistrationService {
     private let notificationCenter: any PushAuthorizationRequesting
     private let sleeper: PushBackoffSleeping
     private let remoteRegistrar: any RemoteNotificationRegistering
+    /// Ligado por `signOutDevice()`, desligado só por `resumeAfterSignIn()`: entre a saída de
+    /// uma conta e a entrada da próxima, nenhum token é guardado, enviado ou pedido ao sistema.
+    private var isSignedOutOnDevice = false
+    /// Muda a cada saída: uma rodada de tentativas que começou antes para na volta seguinte.
+    private var registrationGeneration = 0
 
     /// "Nem 1, nem infinitas" (must_have do plano 01-12) — exatamente 3 tentativas por
     /// invocação de registro.
@@ -155,7 +188,7 @@ final class PushRegistrationService {
         markPrimerShown()
         do {
             let granted = try await notificationCenter.requestAuthorization(options: [.alert, .badge, .sound])
-            if granted {
+            if granted, !isSignedOutOnDevice {
                 beginRemoteRegistration()
             }
             return granted
@@ -174,6 +207,8 @@ final class PushRegistrationService {
     /// bytes viram hexadecimal, o token é persistido (D-15, sobrevive a relançamento) e o
     /// registro no backend começa.
     func registerDeviceToken(_ tokenData: Data) async {
+        // Resposta do sistema a um pedido feito antes da saída da conta: nem guardada, nem enviada.
+        guard !isSignedOutOnDevice else { return }
         let hexToken = Self.hexString(from: tokenData)
         PushDeviceTokenStore.save(hexToken)
         await performRegistration(hexToken: hexToken)
@@ -205,8 +240,10 @@ final class PushRegistrationService {
     /// sistema o token atual — ele chega por `registerDeviceToken(_:)` e segue o registro de
     /// sempre. Sem permissão decidida, não faz nada: o pedido do sistema só sai pelo primer.
     func refreshRemoteRegistration() async {
+        guard !isSignedOutOnDevice else { return }
         let status = await notificationCenter.pushAuthorizationStatus()
-        guard Self.allowsRemoteRegistration(status) else { return }
+        // A conta pode ter saído enquanto a permissão era lida.
+        guard Self.allowsRemoteRegistration(status), !isSignedOutOnDevice else { return }
         remoteRegistrar.registerForRemoteNotifications()
     }
 
@@ -223,6 +260,30 @@ final class PushRegistrationService {
         }
     }
 
+    // MARK: - Conta sai e entra neste aparelho
+    // Desregistrar ao sair: decisão do Joel de 29/11/2026; token esquecido, sessão vencida e
+    // guardas: decisão do planejador.
+
+    /// Chamado pela sessão antes do logout ir para a rede e quando a sessão acaba. A Apple
+    /// garante que o app pode se registrar de novo depois do desregistro, mas não que o token
+    /// será o mesmo: por isso o guardado é apagado, e a próxima conta pede o token ao sistema
+    /// quando chegar à casa.
+    func signOutDevice() -> String? {
+        let knownToken = PushDeviceTokenStore.read()
+        PushDeviceTokenStore.clear()
+        isSignedOutOnDevice = true
+        registrationGeneration += 1
+        remoteRegistrar.unregisterForRemoteNotifications()
+        return knownToken
+    }
+
+    /// Chamado pela sessão logo depois de um login que deu certo. De propósito não é o gancho
+    /// de sessão estabelecida: ele também dispara na renovação, que pode acontecer durante um
+    /// logout e reabriria o registro antes da hora.
+    func resumeAfterSignIn() {
+        isSignedOutOnDevice = false
+    }
+
     /// Handler registrado em `APIClient.setSessionEstablishedHandler` — dispara a cada login
     /// (`createSession`) e a cada renovação de sessão (`doRefresh`) bem-sucedidos (D-15). Sem
     /// device token conhecido ainda (ex.: permissão nunca concedida), não há nada a reenviar.
@@ -235,7 +296,9 @@ final class PushRegistrationService {
 
     private func performRegistration(hexToken: String) async {
         var attempt = 1
+        let generation = registrationGeneration
         while attempt <= maxAttempts {
+            guard generation == registrationGeneration, !isSignedOutOnDevice else { return }
             do {
                 try await apiClient.registerDevice(
                     DeviceRegistrationRequest(

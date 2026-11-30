@@ -45,7 +45,10 @@ struct RootView: View {
 
     init(pushRegistrationService: PushRegistrationService = PushRegistrationService(apiClient: APIClient())) {
         _pushRegistrationService = State(initialValue: pushRegistrationService)
-        _sessionStore = State(initialValue: SessionStore(apiClient: pushRegistrationService.apiClient))
+        _sessionStore = State(initialValue: SessionStore(
+            apiClient: pushRegistrationService.apiClient,
+            devicePush: pushRegistrationService
+        ))
     }
 
     var body: some View {

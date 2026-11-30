@@ -97,11 +97,18 @@ actor PushTestTransport: APIClientTransport {
 actor FakeAuthorizationRequester: PushAuthorizationRequesting {
     private var result: Result<Bool, Error>
     private let status: UNAuthorizationStatus
+    /// Roda dentro da leitura da permissão — simula algo acontecendo enquanto o status é lido.
+    private let onStatusRead: (@MainActor @Sendable () -> Void)?
     private(set) var requestCount = 0
 
-    init(result: Result<Bool, Error> = .success(true), status: UNAuthorizationStatus = .notDetermined) {
+    init(
+        result: Result<Bool, Error> = .success(true),
+        status: UNAuthorizationStatus = .notDetermined,
+        onStatusRead: (@MainActor @Sendable () -> Void)? = nil
+    ) {
         self.result = result
         self.status = status
+        self.onStatusRead = onStatusRead
     }
 
     func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool {
@@ -110,17 +117,26 @@ actor FakeAuthorizationRequester: PushAuthorizationRequesting {
     }
 
     func pushAuthorizationStatus() async -> UNAuthorizationStatus {
-        status
+        if let onStatusRead {
+            await onStatusRead()
+        }
+        return status
     }
 }
 
-/// Registro remoto falso — conta quantas vezes o app pediu um token ao sistema.
+/// Registro remoto falso — conta quantas vezes o app pediu um token ao sistema e quantas
+/// vezes desregistrou o aparelho.
 @MainActor
 final class FakeRemoteNotificationRegistrar: RemoteNotificationRegistering {
     private(set) var registerCount = 0
+    private(set) var unregisterCount = 0
 
     func registerForRemoteNotifications() {
         registerCount += 1
+    }
+
+    func unregisterForRemoteNotifications() {
+        unregisterCount += 1
     }
 }
 
@@ -131,6 +147,26 @@ actor FakeBackoffSleeper: PushBackoffSleeping {
 
     func sleep(seconds: Double) async {
         recordedDelays.append(seconds)
+    }
+}
+
+/// Dispara a saída da conta de dentro de uma espera do serviço — a pessoa tocando "Sair da
+/// conta" no meio de um registro em andamento.
+@MainActor
+final class SignOutTrigger {
+    weak var service: PushRegistrationService?
+
+    func fire() {
+        _ = service?.signOutDevice()
+    }
+}
+
+/// Espera do backoff que roda uma ação em vez de esperar.
+struct ActionBackoffSleeper: PushBackoffSleeping {
+    let action: @MainActor @Sendable () -> Void
+
+    func sleep(seconds: Double) async {
+        await action()
     }
 }
 
@@ -392,5 +428,134 @@ final class PushRegistrationServiceTests: XCTestCase {
         )
         _ = await denyService.requestAuthorization()
         XCTAssertEqual(denyRegistrar.registerCount, 0)
+    }
+
+    // MARK: - Decisão 4: desregistrar ao sair da conta
+
+    func testSignOutDeviceUnregistersForgetsTokenAndReturnsIt() async {
+        KeychainTokenStore.save(TokenPair(accessToken: "access", refreshToken: "refresh"))
+        let registrar = FakeRemoteNotificationRegistrar()
+        let (service, _, _, _) = makeService(transport: PushTestTransport(), remoteRegistrar: registrar)
+        await service.registerDeviceToken(Data([0xAA, 0xBB]))
+        XCTAssertEqual(PushDeviceTokenStore.read(), "aabb")
+
+        let returned = service.signOutDevice()
+
+        XCTAssertEqual(returned, "aabb", "o logout leva ao servidor o token que o aparelho conhecia")
+        XCTAssertNil(PushDeviceTokenStore.read(), "depois do desregistro o token guardado não vale mais")
+        XCTAssertEqual(registrar.unregisterCount, 1)
+    }
+
+    func testSignOutDeviceWithoutKnownTokenStillUnregisters() {
+        // O app hospedeiro usa o mesmo UserDefaults do app de verdade neste Mac; o `setUp` da
+        // classe (Task 6) já limpa, e a linha abaixo deixa a premissa explícita no teste.
+        UserDefaults.standard.removeObject(forKey: "com.fridgemagnet.push.lastKnownApnsTokenHex")
+        let registrar = FakeRemoteNotificationRegistrar()
+        let (service, _, _, _) = makeService(transport: PushTestTransport(), remoteRegistrar: registrar)
+
+        XCTAssertNil(service.signOutDevice())
+        XCTAssertEqual(registrar.unregisterCount, 1, "um pedido de token ainda sem resposta também perde o efeito")
+    }
+
+    func testTokenArrivingAfterSignOutIsNeitherSavedNorSent() async {
+        KeychainTokenStore.save(TokenPair(accessToken: "access", refreshToken: "refresh"))
+        let transport = PushTestTransport()
+        let (service, _, _, _) = makeService(transport: transport)
+        _ = service.signOutDevice()
+
+        // Resposta do sistema a um pedido feito antes da saída, chegando depois dela.
+        await service.registerDeviceToken(Data([0x01, 0x02]))
+
+        let attempts = await transport.requestCount(pathSuffix: "api/v1/devices")
+        XCTAssertEqual(attempts, 0, "o aparelho não volta para a conta que saiu")
+        XCTAssertNil(PushDeviceTokenStore.read())
+    }
+
+    func testSignOutDuringBackoffStopsRemainingAttempts() async {
+        KeychainTokenStore.save(TokenPair(accessToken: "access", refreshToken: "refresh"))
+        let transport = PushTestTransport(deviceRegistrationAlwaysFails: true)
+        let trigger = SignOutTrigger()
+        let service = PushRegistrationService(
+            apiClient: APIClient(transport: transport, baseURL: url()),
+            notificationCenter: FakeAuthorizationRequester(),
+            sleeper: ActionBackoffSleeper { trigger.fire() },
+            remoteRegistrar: FakeRemoteNotificationRegistrar()
+        )
+        trigger.service = service
+
+        await service.registerDeviceToken(Data([0xAA, 0xBB]))
+
+        let attempts = await transport.requestCount(pathSuffix: "api/v1/devices")
+        XCTAssertEqual(attempts, 1, "a saída no meio do intervalo cancela as tentativas seguintes")
+    }
+
+    func testSignOutWhileReadingPermissionDoesNotAskSystemForToken() async {
+        let registrar = FakeRemoteNotificationRegistrar()
+        let trigger = SignOutTrigger()
+        let service = PushRegistrationService(
+            apiClient: APIClient(transport: PushTestTransport(), baseURL: url()),
+            notificationCenter: FakeAuthorizationRequester(status: .authorized, onStatusRead: { trigger.fire() }),
+            sleeper: FakeBackoffSleeper(),
+            remoteRegistrar: registrar
+        )
+        trigger.service = service
+
+        await service.refreshRemoteRegistration()
+
+        XCTAssertEqual(registrar.registerCount, 0, "a conta saiu enquanto a permissão era lida: nada de token novo")
+        XCTAssertEqual(registrar.unregisterCount, 1)
+    }
+
+    func testPermissionGrantedAfterSignOutDoesNotAskSystemForToken() async {
+        let registrar = FakeRemoteNotificationRegistrar()
+        let (service, _, _, _) = makeService(
+            transport: PushTestTransport(), authorizationResult: .success(true), remoteRegistrar: registrar
+        )
+        _ = service.signOutDevice()
+
+        let granted = await service.requestAuthorization()
+
+        XCTAssertTrue(granted)
+        XCTAssertEqual(registrar.registerCount, 0, "sem conta no aparelho, o \"permitir\" não pede token")
+    }
+
+    func testNextSignInAsksSystemForFreshTokenAndNeverResendsTheOldOne() async throws {
+        KeychainTokenStore.save(TokenPair(accessToken: "access", refreshToken: "refresh"))
+        let transport = PushTestTransport()
+        let registrar = FakeRemoteNotificationRegistrar()
+        let (service, client, _, _) = makeService(
+            transport: transport, authorizationStatus: .authorized, remoteRegistrar: registrar
+        )
+        await service.registerDeviceToken(Data([0xAA, 0xBB]))
+        _ = service.signOutDevice()
+
+        await service.refreshRemoteRegistration()
+        XCTAssertEqual(registrar.registerCount, 0, "sem conta no aparelho, nada de token")
+
+        _ = try await client.createSession(provider: .apple, identityToken: "tok", displayName: nil, gender: nil)
+        let afterLogin = await transport.requestCount(pathSuffix: "api/v1/devices")
+        // `createSession` dispara o reenvio do token guardado antes de `resumeAfterSignIn()`;
+        // quem barra aqui é o estado "conta fora do aparelho", não o esquecimento do token.
+        XCTAssertEqual(
+            afterLogin, 1,
+            "o login não reenvia nada enquanto a conta está fora do aparelho (estado ligado por signOutDevice)"
+        )
+
+        service.resumeAfterSignIn()
+        // Com o registro religado, os dois caminhos que reenviam o token guardado (retomada no
+        // lançamento e renovação de sessão) não podem achar o token de antes do desregistro.
+        await service.resumePendingRegistrationIfNeeded()
+        KeychainTokenStore.save(TokenPair(accessToken: "stale-access", refreshToken: "old-refresh"))
+        _ = try? await client.send(path: "api/v1/generic", method: "GET", body: nil, requiresAuth: true)
+        let afterResume = await transport.requestCount(pathSuffix: "api/v1/devices")
+        XCTAssertEqual(afterResume, 1, "o token de antes do desregistro foi esquecido: lançamento e renovação não o reenviam")
+
+        await service.refreshRemoteRegistration()
+        XCTAssertEqual(registrar.registerCount, 1, "a próxima conta, ao chegar à casa, pede ao sistema um token novo")
+
+        await service.registerDeviceToken(Data([0xCC, 0xDD]))
+        let bodies = await transport.deviceRegistrationBodies()
+        XCTAssertEqual(bodies.map(\.apnsToken), ["aabb", "ccdd"])
+        XCTAssertEqual(PushDeviceTokenStore.read(), "ccdd")
     }
 }
