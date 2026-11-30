@@ -30,8 +30,10 @@ enum FMHouseholdRole {
     }
 }
 
-/// Selo de papel (Admin/Adulto/Criança). Deliberadamente sem cor semântica — a diferenciação é
-/// só por SF Symbol, para continuar legível em daltonismo.
+/// Selo de papel (Admin/Adulto/Criança, ou "Membro" para um papel que esta versão do app não
+/// conhece, A18). Deliberadamente sem cor semântica — a diferenciação é só por SF Symbol, para
+/// continuar legível em daltonismo. O selo só mostra; o que cada papel pode fazer é decidido no
+/// servidor.
 struct FMRoleBadge: View {
     let role: FMHouseholdRole
 

@@ -8,8 +8,14 @@ import Vapor
 /// JWT emitido antes de um rebaixamento não pode continuar valendo como admin até expirar —
 /// o papel é sempre relido a cada request, nunca cacheado no token.
 ///
-/// Registrada por `HouseholdController` nas rotas admin-only (criar/listar convite, trocar
-/// papel de membro): `RequireRoleMiddleware([.admin])`.
+/// Registrada por `HouseholdController` nas rotas admin-only (criar, listar e revogar
+/// convites; trocar o papel de um membro; remover um membro): `RequireRoleMiddleware([.admin])`.
+///
+/// O papel que esta checagem vê foi lido no começo da transação, antes de qualquer trava da
+/// casa. Por isso `createInvite` não se apoia só nela: depois de pegar a trava, relê a
+/// filiação de quem pede como admin e responde 403 sem gravar se outro admin o removeu ou
+/// rebaixou enquanto ele esperava (A6). Papel que esta versão do servidor não conhece nunca
+/// chega aqui: o middleware de contexto já responde 500 para ele.
 struct RequireRoleMiddleware: AsyncMiddleware {
     let allowedRoles: Set<MemberRole>
 

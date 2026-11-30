@@ -14,6 +14,7 @@ final class FMCopyDesignSystemTests: XCTestCase {
         XCTAssertEqual(FMCopy.householdRoleAdmin, "Admin")
         XCTAssertEqual(FMCopy.householdRoleAdult, "Adulto")
         XCTAssertEqual(FMCopy.householdRoleChild, "Criança")
+        XCTAssertEqual(FMCopy.householdRoleMember, "Membro")
     }
     func testMentionChipLabel() {
         XCTAssertEqual(FMCopy.muralMentionChipLabel("Ana"), "@Ana")

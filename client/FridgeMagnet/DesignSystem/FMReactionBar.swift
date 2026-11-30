@@ -4,12 +4,15 @@ import SwiftUI
 
 /// Barra de reações de conjunto fechado (D-07/D-07b, plano 02-07) — deriva os botões de
 /// `ReactionKind.knownCases`, nunca uma lista escrita à mão, para acrescentar um
-/// emoji no futuro ser uma edição do enum e não da view. Cada reação é um `MDIconButton` de
-/// alternância: desligado é padrão (sem contêiner), ligado é tonal, de modo que a escolha de
-/// quem está vendo aparece na forma (o contêiner), não só na cor, e o estilo acrescenta o traço
-/// de selecionado para o leitor de tela. O rótulo lido em voz alta vem de `FMCopy` (o glifo de
+/// emoji no futuro ser uma edição do enum e não da view. Reação que o servidor ganhou depois
+/// desta versão do app chega como `.unknown` (A18): não vira botão, não aparece no resumo e não
+/// entra na soma. Cada reação é um `MDIconButton` de alternância: desligado é padrão (sem
+/// contêiner), ligado é tonal, de modo que a escolha de quem está vendo aparece na forma (o
+/// contêiner), não só na cor, e o estilo acrescenta o traço de selecionado para o leitor de
+/// tela. O rótulo lido em voz alta vem de `FMCopy` (o glifo de
 /// emoji sozinho não diz qual é a reação). A linha de resumo abaixo só é renderizada quando a
-/// soma das contagens é > 0; numeral simples, sem ramificação de singular/plural.
+/// soma das contagens das reações conhecidas é > 0; numeral simples, sem ramificação de
+/// singular/plural.
 struct FMReactionBar: View {
     let reactions: [ReactionCountDTO]
     let myReaction: ReactionKind?
