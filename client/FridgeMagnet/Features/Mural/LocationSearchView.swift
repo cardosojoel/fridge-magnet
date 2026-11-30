@@ -66,9 +66,9 @@ struct LocationSearchView: View {
 
     /// A área de resultados está sempre presente (mesmo vazia): nada digitado ainda → vazia,
     /// sem gráfico ou texto extra (o placeholder do campo já carrega a orientação); erro →
-    /// vazia, com a mensagem inline acima; populada → uma linha por completion, visualmente
-    /// idêntica a uma linha do seletor de membros na mesma superfície: pino à esquerda,
-    /// título e subtítulo em `MDListItem`, a mesma linha (e a mesma altura própria) do seletor.
+    /// vazia, com a mensagem inline acima; populada → uma linha por completion, no mesmo
+    /// componente do seletor de membros (`MDListItem`): pino à esquerda, título e subtítulo.
+    /// A altura é a do número de linhas de cada item (com subtítulo, duas linhas).
     private var resultsArea: some View {
         List(displayedResults, id: \.self) { completion in
             Button {
