@@ -2,8 +2,8 @@ import FridgeMagnetShared
 import MaterialDesign
 import SwiftUI
 
-/// Barra de reações de conjunto fechado (D-07/D-07b, plano 02-07) — deriva os botões do
-/// `CaseIterable` do enum compartilhado, nunca uma lista escrita à mão, para acrescentar um
+/// Barra de reações de conjunto fechado (D-07/D-07b, plano 02-07) — deriva os botões de
+/// `ReactionKind.knownCases`, nunca uma lista escrita à mão, para acrescentar um
 /// emoji no futuro ser uma edição do enum e não da view. Cada reação é um `MDIconButton` de
 /// alternância: desligado é padrão (sem contêiner), ligado é tonal, de modo que a escolha de
 /// quem está vendo aparece na forma (o contêiner), não só na cor, e o estilo acrescenta o traço
@@ -24,13 +24,13 @@ struct FMReactionBar: View {
     /// Largura mínima da fileira: todas as reações lado a lado, cada uma com a área de toque
     /// mínima da plataforma.
     static func minimumWidth(for platform: MDPlatform) -> CGFloat {
-        CGFloat(ReactionKind.allCases.count) * MDTouchTarget.minimum(for: platform)
+        CGFloat(ReactionKind.knownCases.count) * MDTouchTarget.minimum(for: platform)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: MDSpacing.s8) {
             HStack(spacing: 0) {
-                ForEach(ReactionKind.allCases, id: \.self) { kind in
+                ForEach(ReactionKind.knownCases, id: \.self) { kind in
                     reactionButton(kind)
                 }
             }

@@ -1104,7 +1104,7 @@ struct RecadoController: RouteCollection {
     // MARK: Reações (D-07, D-07b)
 
     /// Carrega as linhas de `recado_reactions` daquele recado, agrupa por `kind` na ordem de
-    /// declaração de `ReactionKind.allCases` (para a barra de reações do cliente não mudar de
+    /// declaração de `ReactionKind.knownCases` (para a barra de reações do cliente não mudar de
     /// ordem entre requisições) e resolve `myReaction` pela linha do requisitante. Usado por
     /// `setReaction`/`clearReaction` (resposta direta) e por `buildDTO` (feed) — os dois
     /// caminhos nunca podem divergir sobre a contagem.
@@ -1121,7 +1121,7 @@ struct RecadoController: RouteCollection {
         var countsByKind: [ReactionKind: Int] = [:]
         var myReactionKind: ReactionKind?
         for reaction in reactionRows {
-            guard let kind = ReactionKind(rawValue: reaction.kind) else {
+            guard let kind = ReactionKind(knownRawValue: reaction.kind) else {
                 // Só alcançável por escrita direta no banco (a decodificação HTTP sempre
                 // valida contra o enum fechado) — a linha é ignorada na agregação, nunca
                 // derruba o feed inteiro.
@@ -1134,7 +1134,7 @@ struct RecadoController: RouteCollection {
             }
         }
 
-        let reactions = ReactionKind.allCases.compactMap { kind -> ReactionCountDTO? in
+        let reactions = ReactionKind.knownCases.compactMap { kind -> ReactionCountDTO? in
             guard let count = countsByKind[kind] else { return nil }
             return ReactionCountDTO(kind: kind, count: count)
         }

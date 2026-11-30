@@ -723,6 +723,22 @@ final class RecadoControllerTests: XCTestCase {
         }
     }
 
+    func testUnknownSentinelReactionKindIsRejectedWithoutWritingRow() async throws {
+        try await TestSupport.withApp { app in
+            let (household, members) = try await TestSupport.makeHouseholdWithMembers(app: app, count: 1)
+            let admin = members[0]
+            let posted = try await Self.postRecado(app: app, bearer: admin.token, text: "recado")
+            let recadoID = try XCTUnwrap(posted.dto?.id)
+
+            let reacted = try await Self.putReaction(
+                app: app, bearer: admin.token, recadoID: recadoID, rawBody: ["kind": "_unknown"]
+            )
+            XCTAssertEqual(reacted.status, .badRequest)
+            let count = try await Self.countReactionRows(app: app, householdID: household.id, recadoID: recadoID)
+            XCTAssertEqual(count, 0, "o sentinela de leitura nunca vira escrita")
+        }
+    }
+
     func testMissingReactionKindIsRejected() async throws {
         try await TestSupport.withApp { app in
             let (_, members) = try await TestSupport.makeHouseholdWithMembers(app: app, count: 1)

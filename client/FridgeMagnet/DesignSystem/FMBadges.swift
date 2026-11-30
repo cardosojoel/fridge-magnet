@@ -7,12 +7,16 @@ enum FMHouseholdRole {
     case admin
     case adult
     case child
+    /// Papel que esta versão do app não conhece (A18): aparece como "Membro"; a permissão
+    /// é decidida no servidor.
+    case member
 
     var symbolName: String {
         switch self {
         case .admin: "crown.fill"
         case .adult: "person.fill"
         case .child: "figure.child"
+        case .member: "person.crop.circle"
         }
     }
 
@@ -21,6 +25,7 @@ enum FMHouseholdRole {
         case .admin: FMCopy.householdRoleAdmin
         case .adult: FMCopy.householdRoleAdult
         case .child: FMCopy.householdRoleChild
+        case .member: FMCopy.householdRoleMember
         }
     }
 }

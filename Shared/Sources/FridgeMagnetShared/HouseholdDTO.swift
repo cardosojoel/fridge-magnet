@@ -3,10 +3,25 @@ import Foundation
 /// Papel de um membro dentro de uma casa (IDENT-06). Nunca aceito do cliente na criação da
 /// casa — de propósito, `MemberRole` não aparece em `CreateHouseholdRequest`: o papel do
 /// criador é sempre `.admin`, decidido no servidor (T-02-03).
-public enum MemberRole: String, Codable, Sendable {
+/// Valor novo do servidor vira `.unknown` só na leitura do cliente; o servidor continua
+/// recusando qualquer valor fora do conjunto.
+public enum MemberRole: String, Codable, Sendable, CaseIterable, WireEnum {
     case admin
     case adulto
     case crianca
+    /// Papel que esta versão do app não conhece (A18) — só nasce de leitura tolerante de
+    /// resposta; nunca dá permissão de admin na interface e nunca é enviado ao servidor.
+    case unknown = "_unknown"
+
+    public static var unknownCase: MemberRole { .unknown }
+
+    public init(from decoder: any Decoder) throws {
+        self = try Self.decodeWire(from: decoder)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        try encodeWire(to: encoder)
+    }
 }
 
 /// Corpo de `POST /api/v1/households`.

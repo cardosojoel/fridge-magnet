@@ -4,13 +4,28 @@ import Foundation
 /// `glyph` mora aqui, no pacote compartilhado, para as duas pontas (cliente/servidor) nunca
 /// divergirem sobre qual emoji cada `rawValue` representa. O valor gravado na coluna
 /// (`RecadoReaction.kind`) é sempre o `rawValue`, nunca o glifo.
-public enum ReactionKind: String, Codable, Sendable, CaseIterable {
+/// Valor novo do servidor vira `.unknown` só na leitura do cliente; o servidor continua
+/// recusando qualquer valor fora do conjunto.
+public enum ReactionKind: String, Codable, Sendable, CaseIterable, WireEnum {
     case love
     case laugh
     case wow
     case sad
     case like
     case thanks
+    /// Reação que esta versão do app não conhece (A18) — só nasce de leitura tolerante de
+    /// resposta; a barra nunca a desenha e ela nunca é enviada ao servidor.
+    case unknown = "_unknown"
+
+    public static var unknownCase: ReactionKind { .unknown }
+
+    public init(from decoder: any Decoder) throws {
+        self = try Self.decodeWire(from: decoder)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        try encodeWire(to: encoder)
+    }
 
     public var glyph: String {
         switch self {
@@ -20,6 +35,7 @@ public enum ReactionKind: String, Codable, Sendable, CaseIterable {
         case .sad: "😢"
         case .like: "👍"
         case .thanks: "🙏"
+        case .unknown: "❔"
         }
     }
 }

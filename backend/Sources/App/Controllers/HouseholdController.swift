@@ -334,7 +334,7 @@ struct HouseholdController: RouteCollection {
                     id: householdID,
                     name: household.name,
                     memberCount: memberCount,
-                    myRole: MemberRole(rawValue: existing.role) ?? .adulto
+                    myRole: MemberRole(knownRawValue: existing.role) ?? .adulto
                 )
                 return try Self.jsonResponse(dto, status: .ok)
             }
@@ -414,7 +414,7 @@ struct HouseholdController: RouteCollection {
                 // `mentionedUserIDs` (D-06).
                 userID: membership.$user.id,
                 displayName: membership.user.displayName,
-                role: MemberRole(rawValue: membership.role) ?? .adulto,
+                role: MemberRole(knownRawValue: membership.role) ?? .adulto,
                 joinedAt: membership.createdAt ?? Date(),
                 // Computado no servidor, nunca inferido no cliente (plano 01-10) —
                 // `HouseholdViewModel.canRemove(_:)` usa isto para esconder a ação de

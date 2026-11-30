@@ -556,6 +556,7 @@ enum FMCopy {
     static let householdRoleAdmin = "Admin"
     static let householdRoleAdult = "Adulto"
     static let householdRoleChild = "Criança"
+    static let householdRoleMember = "Membro"
 
     /// Rótulo lido em voz alta do botão que remove a foto ainda não enviada do compose.
     static let muralComposeRemovePhotoAccessibilityLabel = "Remover foto"
@@ -576,6 +577,9 @@ enum FMCopy {
         case .sad: "Triste"
         case .like: "Curti"
         case .thanks: "Obrigado"
+        // A18: reação que esta versão não conhece. A barra nunca a desenha; o rótulo existe só
+        // para o `switch` ser exaustivo.
+        case .unknown: "Reação"
         }
     }
 }

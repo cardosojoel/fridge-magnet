@@ -351,7 +351,7 @@ struct HouseholdView: View {
     }
 }
 
-private extension MemberRole {
+extension MemberRole {
     /// Ponte para o SF Symbol/rótulo de `FMRoleBadge` (plano 01-03) — `MemberRole` (contrato
     /// de rede) e `FMHouseholdRole` (só apresentação) são tipos deliberadamente separados;
     /// esta é a única tradução entre os dois.
@@ -360,6 +360,9 @@ private extension MemberRole {
         case .admin: .admin
         case .adulto: .adult
         case .crianca: .child
+        // Papel que esta versão não conhece aparece como "Membro"; a permissão é decidida
+        // no servidor.
+        case .unknown: .member
         }
     }
 }

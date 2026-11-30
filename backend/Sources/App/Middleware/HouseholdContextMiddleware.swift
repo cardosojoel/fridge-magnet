@@ -65,7 +65,7 @@ struct HouseholdContextMiddleware: AsyncMiddleware {
             let householdID = membership.$household.id
             try await Self.applyCurrentHouseholdContext(householdID: householdID, on: transactionDB)
 
-            guard let role = MemberRole(rawValue: membership.role) else {
+            guard let role = MemberRole(knownRawValue: membership.role) else {
                 req.logger.error("household_members.role inválido: \(membership.role)")
                 throw Abort(.internalServerError)
             }

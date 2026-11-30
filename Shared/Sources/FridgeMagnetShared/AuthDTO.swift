@@ -12,10 +12,25 @@ public enum AuthProvider: String, Codable, Sendable {
 
 /// Gênero coletado no onboarding (D-04) — campo opcional, usado só pela lógica de tema
 /// visual da Fase 9. Nenhuma lógica de tema vive neste arquivo: é só o contrato de dados.
-public enum Gender: String, Codable, Sendable {
+/// Valor novo do servidor vira `.unknown` só na leitura do cliente; o servidor continua
+/// recusando qualquer valor fora do conjunto.
+public enum Gender: String, Codable, Sendable, CaseIterable, WireEnum {
     case feminino
     case masculino
     case naoInformado
+    /// Gênero que esta versão do app não conhece (A18) — só nasce de leitura tolerante de
+    /// resposta e nunca é enviado ao servidor.
+    case unknown = "_unknown"
+
+    public static var unknownCase: Gender { .unknown }
+
+    public init(from decoder: any Decoder) throws {
+        self = try Self.decodeWire(from: decoder)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        try encodeWire(to: encoder)
+    }
 }
 
 /// Corpo de `POST /api/v1/auth/session`.

@@ -358,4 +358,32 @@ final class RoleEnforcementTests: XCTestCase {
             XCTAssertEqual(capturedStatus, .badRequest, "um valor fora de MemberRole nunca decodifica com sucesso")
         }
     }
+
+    func testUpdateMemberRoleRejectsUnknownSentinel() async throws {
+        try await TestSupport.withApp { app in
+            // A18: `_unknown` é o valor bruto do caso que só nasce na leitura tolerante do
+            // cliente. Num pedido ele é um valor fora do conjunto como qualquer outro: 400,
+            // e o papel gravado continua o mesmo.
+            let admin = try await Self.makeUserAndToken(app: app, displayName: "Admin")
+            _ = try await Self.postHousehold(app: app, bearer: admin.token)
+            let members = try await Self.getMembers(app: app, bearer: admin.token)
+            let adminMemberID = try XCTUnwrap(members.dtos?.first?.id)
+
+            var capturedStatus: HTTPStatus = .internalServerError
+            try await app.testable().test(
+                .PATCH, "/api/v1/households/current/members/\(adminMemberID.uuidString)/role",
+                beforeRequest: { (req: inout XCTHTTPRequest) async throws in
+                    req.headers.bearerAuthorization = BearerAuthorization(token: admin.token)
+                    try req.content.encode(["role": "_unknown"], as: .json)
+                },
+                afterResponse: { (res: XCTHTTPResponse) async throws in
+                    capturedStatus = res.status
+                }
+            )
+            XCTAssertEqual(capturedStatus, .badRequest, "o sentinela de leitura nunca decodifica num pedido")
+
+            let after = try await Self.getMembers(app: app, bearer: admin.token)
+            XCTAssertEqual(after.dtos?.first?.role, .admin, "nada gravado")
+        }
+    }
 }

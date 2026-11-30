@@ -217,7 +217,7 @@ struct SessionService {
             id: userID,
             displayName: user.displayName,
             email: email,
-            gender: user.gender.flatMap(Gender.init(rawValue:))
+            gender: user.gender.flatMap { Gender(knownRawValue: $0) }
         )
 
         let response = SessionResponse(
