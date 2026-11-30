@@ -1,12 +1,13 @@
 import FridgeMagnetShared
+import MaterialDesign
 import SwiftUI
 
 /// Folha de detalhe do recado (plano 02-07) — cabeçalho (autor, texto, carrossel quando
 /// houver), a `FMReactionBar` completa, e a lista plana e cronológica de comentários (D-08)
-/// nos quatro estados do `02-UI-SPEC.md`. `.thickMaterial`/`FMLayout.sheetShape`, mesmo
-/// precedente visual de `ComposeRecadoView`/`InviteSheet` (Fase 1).
+/// nos quatro estados do `02-UI-SPEC.md`. Estilo de folha do Material (`mdSheetStyle`), sem
+/// título, como as demais folhas do app.
 ///
-/// Entrada de comentário fixa no rodapé: `TextField` + botão `paperplane.fill` (troca para
+/// Entrada de comentário fixa no rodapé: `MDTextField` + botão `paperplane.fill` (troca para
 /// `ProgressView` enquanto `isSubmittingComment`), e o gatilho "Marcar alguém" reusando o
 /// seletor estruturado verbatim do plano 02-06 — ver `<planner_assumptions>` do plano 02-07
 /// (D-09 exige marcar dentro do comentário; D-06 descarta texto livre).
@@ -27,7 +28,7 @@ struct RecadoDetailView: View {
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: FMSpacing.md) {
+                VStack(alignment: .leading, spacing: MDSpacing.s16) {
                     header
 
                     if !photoURLs.isEmpty {
@@ -36,7 +37,8 @@ struct RecadoDetailView: View {
 
                     if let text = viewModel.recado.text, !text.isEmpty {
                         Text(text)
-                            .font(FMTypography.body)
+                            .mdTypography(.bodyLarge)
+                            .foregroundStyle(.md(.onSurface))
                     }
 
                     if !viewModel.recado.mentions.isEmpty {
@@ -49,17 +51,16 @@ struct RecadoDetailView: View {
 
                     reactionSection
 
-                    Divider()
+                    MDDivider()
 
                     commentsSection
                 }
-                .padding(FMSpacing.lg)
+                .padding(MDSpacing.s24)
             }
 
             commentInputBar
         }
-        .background(.thickMaterial)
-        .presentationCornerRadius(FMLayout.sheetCornerRadius)
+        .mdSheetStyle()
         .task {
             await viewModel.load()
         }
@@ -73,11 +74,12 @@ struct RecadoDetailView: View {
     private var header: some View {
         HStack(alignment: .firstTextBaseline) {
             Text(viewModel.recado.authorDisplayName ?? FMCopy.householdUnnamedMember)
-                .font(FMTypography.body.weight(.semibold))
+                .mdTypography(.titleMedium)
+                .foregroundStyle(.md(.onSurface))
                 .lineLimit(1)
             Text(viewModel.recado.createdAt, style: .relative)
-                .font(FMTypography.label)
-                .foregroundStyle(.secondary)
+                .mdTypography(.bodyMedium)
+                .foregroundStyle(.md(.onSurfaceVariant))
             Spacer()
         }
     }
@@ -90,7 +92,7 @@ struct RecadoDetailView: View {
         Dictionary(uniqueKeysWithValues: viewModel.recado.photos.map { ($0.id, $0.capturedAt) })
     }
 
-    /// Mesmo tratamento de `RecadoCard.photoCarousel` (raio único, `aspectRatio(1)`), sem o
+    /// Mesmo tratamento de `RecadoCard.photoCarousel` (recorte único, `aspectRatio(1)`), sem o
     /// padding negativo de borda a borda do cartão do feed — a folha já tem sua própria margem
     /// lateral.
     private var photoCarousel: some View {
@@ -100,7 +102,7 @@ struct RecadoDetailView: View {
                 case .success(let image):
                     image.resizable().scaledToFill()
                 case .empty:
-                    FMColor.jkCardSurfaceBase
+                    Rectangle().fill(MDRoleStyle(.surfaceContainerHighest))
                 case .failure:
                     Color.clear
                 @unknown default:
@@ -108,17 +110,17 @@ struct RecadoDetailView: View {
                 }
             }
             .clipped()
-            // Inferior esquerdo com recuo de FMSpacing.sm — centro inferior é dos pontos de
+            // Inferior esquerdo com recuo de MDSpacing.s8 — centro inferior é dos pontos de
             // página; o componente decide sozinho se aparece (D-11).
             .overlay(alignment: .bottomLeading) {
                 if let capturedAt = capturedAtByPhotoID[photo.id] {
                     FMPhotoDateBadge(capturedAt: capturedAt, postedAt: viewModel.recado.createdAt)
-                        .padding(FMSpacing.sm)
+                        .padding(MDSpacing.s8)
                 }
             }
         }
         .aspectRatio(1, contentMode: .fit)
-        .clipShape(FMLayout.cardShape)
+        .clipShape(MDRoundedShape(.medium))
     }
 
     /// Linha de evento do lembrete (D-16, plano 02-15) — a MESMA linha do cartão do feed,
@@ -133,13 +135,13 @@ struct RecadoDetailView: View {
         if let eventAt = viewModel.recado.eventAt,
            let offsetSeconds = viewModel.recado.remindOffsetSeconds,
            let offset = ReminderOffset(rawValue: offsetSeconds) {
-            HStack(alignment: .firstTextBaseline, spacing: FMSpacing.xs) {
+            HStack(alignment: .firstTextBaseline, spacing: MDSpacing.s4) {
                 Image(systemName: "bell.fill")
                 Text(FMCopy.muralRecadoEventRow(eventAt: eventAt, offset: offset))
                     .lineLimit(2)
             }
-            .font(FMTypography.label)
-            .foregroundStyle(.secondary)
+            .mdTypography(.bodyMedium)
+            .foregroundStyle(.md(.onSurfaceVariant))
         }
     }
 
@@ -150,14 +152,14 @@ struct RecadoDetailView: View {
     @ViewBuilder
     private var locationSection: some View {
         if let location = viewModel.recado.location {
-            VStack(alignment: .leading, spacing: FMSpacing.xs) {
-                HStack(alignment: .firstTextBaseline, spacing: FMSpacing.xs) {
+            VStack(alignment: .leading, spacing: MDSpacing.s4) {
+                HStack(alignment: .firstTextBaseline, spacing: MDSpacing.s4) {
                     Image(systemName: "mappin.circle.fill")
                     Text(location.text)
                         .lineLimit(2)
                 }
-                .font(FMTypography.label)
-                .foregroundStyle(.secondary)
+                .mdTypography(.bodyMedium)
+                .foregroundStyle(.md(.onSurfaceVariant))
 
                 FMLocationPreview(lat: location.lat, lng: location.lng)
             }
@@ -165,21 +167,21 @@ struct RecadoDetailView: View {
     }
 
     private var reactionSection: some View {
-        VStack(alignment: .leading, spacing: FMSpacing.xs) {
+        VStack(alignment: .leading, spacing: MDSpacing.s4) {
             FMReactionBar(reactions: viewModel.recado.reactions, myReaction: viewModel.recado.myReaction) { kind in
                 Task { await viewModel.toggleReaction(kind: kind) }
             }
 
             if let actionErrorMessage = viewModel.actionErrorMessage {
                 Text(actionErrorMessage)
-                    .font(FMTypography.label)
-                    .foregroundStyle(FMColor.jkDestructive)
+                    .mdTypography(.bodyMedium)
+                    .foregroundStyle(.md(.error))
             }
         }
     }
 
     /// Os quatro estados do `02-UI-SPEC.md` "comment-list": carregando (3 `FMCommentRow` com
-    /// shimmer), vazio, populado (lista plana, sem cabeçalho de contagem dentro do detalhe —
+    /// esqueleto), vazio, populado (lista plana, sem cabeçalho de contagem dentro do detalhe —
     /// a contagem só aparece no link de prévia do cartão do feed), erro (preservando a última
     /// lista boa quando houver).
     @ViewBuilder
@@ -188,13 +190,13 @@ struct RecadoDetailView: View {
         case .loading:
             ForEach(0..<3, id: \.self) { _ in
                 FMCommentRow(comment: Self.placeholderComment)
-                    .jkShimmerPlaceholder(isActive: true)
+                    .mdSkeleton(isActive: true)
             }
         case .loaded(let comments):
             if comments.isEmpty {
                 Text(FMCopy.muralCommentEmptyState)
-                    .font(FMTypography.label)
-                    .foregroundStyle(.secondary)
+                    .mdTypography(.bodyMedium)
+                    .foregroundStyle(.md(.onSurfaceVariant))
             } else {
                 ForEach(comments, id: \.id) { comment in
                     FMCommentRow(comment: comment)
@@ -206,73 +208,74 @@ struct RecadoDetailView: View {
                     FMCommentRow(comment: comment)
                 }
             }
-            VStack(spacing: FMSpacing.sm) {
+            VStack(spacing: MDSpacing.s8) {
                 Text(message)
-                    .font(FMTypography.label)
-                    .foregroundStyle(FMColor.jkDestructive)
+                    .mdTypography(.bodyMedium)
+                    .foregroundStyle(.md(.error))
                 Button(FMCopy.retryButtonLabel) {
                     Task { await viewModel.load() }
                 }
-                .font(FMTypography.body)
+                .buttonStyle(.md(.text))
             }
         }
     }
 
     /// Barra de entrada fixa no rodapé: linha de chips (só quando há seleção), gatilho de
-    /// menção, campo de texto (desabilitado durante o envio) e botão de enviar.
+    /// menção, campo de texto (desabilitado durante o envio) e botão de enviar. Fundo
+    /// `surfaceContainer` com um divisor em cima, para separar da lista que rola por trás.
     private var commentInputBar: some View {
-        VStack(alignment: .leading, spacing: FMSpacing.xs) {
-            if !viewModel.selectedMentions.isEmpty {
-                FMMentionChipRow(mentions: viewModel.selectedMentions)
+        VStack(spacing: 0) {
+            MDDivider()
+
+            VStack(alignment: .leading, spacing: MDSpacing.s4) {
+                if !viewModel.selectedMentions.isEmpty {
+                    FMMentionChipRow(mentions: viewModel.selectedMentions)
+                }
+
+                HStack(spacing: MDSpacing.s8) {
+                    mentionTriggerButton
+
+                    MDTextField(text: $viewModel.commentText, placeholder: FMCopy.muralCommentInputPlaceholder)
+                        .disabled(viewModel.isSubmittingComment)
+
+                    sendButton
+                }
             }
-
-            HStack(spacing: FMSpacing.sm) {
-                mentionTriggerButton
-
-                TextField(FMCopy.muralCommentInputPlaceholder, text: $viewModel.commentText)
-                    .font(FMTypography.body)
-                    .disabled(viewModel.isSubmittingComment)
-
-                sendButton
-            }
+            .padding(MDSpacing.s16)
         }
-        .padding(FMSpacing.md)
-        .background(.thickMaterial)
+        .background(MDRoleStyle(.surfaceContainer))
     }
 
     private var mentionTriggerButton: some View {
-        Button {
+        MDIconButton(
+            systemImage: "person.crop.circle.badge.plus",
+            accessibilityLabel: FMCopy.muralMentionPickerTitle
+        ) {
             isMentionPickerPresented = true
-        } label: {
-            Image(systemName: "person.crop.circle.badge.plus")
-                .frame(minWidth: FMLayout.minTapTarget, minHeight: FMLayout.minTapTarget)
-                .contentShape(Rectangle())
         }
-        .accessibilityLabel(FMCopy.muralMentionPickerTitle)
     }
 
     @ViewBuilder
     private var sendButton: some View {
         if viewModel.isSubmittingComment {
             ProgressView()
-                .frame(width: FMLayout.minTapTarget, height: FMLayout.minTapTarget)
+                .frame(width: MDTouchTarget.minimum, height: MDTouchTarget.minimum)
         } else {
-            Button {
+            MDIconButton(
+                systemImage: "paperplane.fill",
+                accessibilityLabel: FMCopy.muralCommentSendAccessibilityLabel,
+                variant: .filled
+            ) {
                 Task { await viewModel.submitComment() }
-            } label: {
-                Image(systemName: "paperplane.fill")
-                    .frame(width: FMLayout.minTapTarget, height: FMLayout.minTapTarget)
-                    .contentShape(Rectangle())
             }
             .disabled(!viewModel.canSubmitComment)
-            .accessibilityLabel(FMCopy.muralCommentSendAccessibilityLabel)
         }
     }
 
     /// Comentário de mentira só pra dar forma ao `FMCommentRow` sob `.redacted(.placeholder)`
-    /// — nenhum texto dele chega a ficar visível (o modificador de shimmer aplica
+    /// — nenhum texto dele chega a ficar visível (o modificador de esqueleto aplica
     /// `.accessibilityHidden(true)` e redige o conteúdo), mesma técnica que o feed usa para o
-    /// esqueleto de `FMCard`.
+    /// esqueleto do cartão do feed.
     private static let placeholderComment = CommentDTO(
         id: UUID(), authorID: UUID(), authorDisplayName: "Nome",
         text: "Comentário de exemplo", mentions: [], createdAt: Date(), isMine: false

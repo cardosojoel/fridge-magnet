@@ -19,11 +19,10 @@ import AppKit
 /// `RecadoCard` (modo edição): `fullScreenCover` no iOS, folha grande de dimensões mínimas
 /// declaradas no macOS (onde `fullScreenCover` não existe no framework).
 ///
-/// Fundo de tela do app (o mesmo modificador de vidro translúcido do feed), nunca material
-/// de folha — a Supersessão item 1 do Addendum 2 do `02-UI-SPEC.md` aposentou o material
-/// espesso + arredondamento de folha da versão compacta. A tela inteira rola como uma coisa
-/// só; as folhas aninhadas (seletor de
-/// menção) mantêm o material de folha que já tinham. Seleção de fotos via `PhotosPicker`
+/// Fundo de tela do app (superfície do Material, o mesmo fundo do feed), nunca estilo de
+/// folha — a Supersessão item 1 do Addendum 2 do `02-UI-SPEC.md` aposentou o fundo de folha
+/// + arredondamento da versão compacta. A tela inteira rola como uma coisa só; as folhas
+/// aninhadas (seletor de menção) mantêm o estilo de folha que já tinham. Seleção de fotos via `PhotosPicker`
 /// (framework `PhotosUI` nativo — **não** exige `NSPhotoLibraryUsageDescription` porque o
 /// seletor roda fora do processo do app), com contador/teto/estado por foto (plano 02-06).
 struct ComposeRecadoView: View {
@@ -32,7 +31,27 @@ struct ComposeRecadoView: View {
     @State private var isMentionPickerPresented = false
     @State private var isLocationSearchPresented = false
     @State private var isReminderConfigPresented = false
+    /// Se há conteúdo rolado por baixo da barra superior (a sombra da barra só acende então).
+    @State private var isScrolled = false
     @Environment(\.dismiss) private var dismiss
+
+    /// Como a foto em preparo é coberta conforme o estado de envio: `pending` e `uploading`
+    /// escurecem e mostram progresso (as três etapas de envio — presign, PUT, confirm — nunca
+    /// deixam a pessoa sem sinal); `failed` mostra o aviso com retentativa; `uploaded` não
+    /// cobre nada.
+    enum StagedPhotoOverlay: Equatable {
+        case none
+        case progress
+        case failed
+    }
+
+    static func stagedPhotoOverlay(for state: ComposeRecadoViewModel.StagedPhoto.UploadState) -> StagedPhotoOverlay {
+        switch state {
+        case .pending, .uploading: .progress
+        case .failed: .failed
+        case .uploaded: .none
+        }
+    }
 
     /// Chamado com o `RecadoDTO` criado/atualizado depois de um `submit()` bem-sucedido —
     /// quem apresenta a folha decide o que fazer (inserir no topo do feed, recarregar). A
@@ -66,40 +85,40 @@ struct ComposeRecadoView: View {
             // em voo, o formulário inteiro desabilita; o sinal de progresso mora na posição de
             // enviar da barra superior.
             ScrollView {
-                VStack(alignment: .leading, spacing: FMSpacing.lg) {
+                VStack(alignment: .leading, spacing: MDSpacing.s24) {
                     photoSection
 
                     // Sem nenhum modificador de limite de linhas — nem mínimo, nem máximo: o
                     // campo cresce com o texto e quem rola é a tela (D-13; a remoção do antigo
                     // teto de ~10 linhas é a Supersessão item 3, a causa literal do "muito
                     // travada" do dogfooding).
-                    TextField(FMCopy.muralComposeTextPlaceholder, text: $viewModel.text, axis: .vertical)
-                        .font(FMTypography.body)
+                    MDTextField(text: $viewModel.text, placeholder: FMCopy.muralComposeTextPlaceholder, axis: .vertical)
 
                     optionRows
 
                     if let errorMessage = viewModel.errorMessage {
                         Text(errorMessage)
-                            .font(FMTypography.label)
-                            .foregroundStyle(FMColor.jkDestructive)
+                            .mdTypography(.bodyMedium)
+                            .foregroundStyle(.md(.error))
                     }
                 }
-                .padding(FMSpacing.lg)
+                .padding(MDSpacing.s24)
             }
+            .fmTracksTopBarScroll($isScrolled)
             .disabled(viewModel.isSubmitting)
         }
-        .jkGlassBackground()
+        .mdBackground(.surface)
         #if os(macOS)
         // A tela é quem sabe de quanto espaço precisa (plano 02-13 <planner_assumptions>
         // item 1): as dimensões mínimas da folha grande de macOS vêm dos tokens do contrato
         // (02-UI-SPEC.md § Addendum 2, D-13 "Presentation").
         .frame(
-            minWidth: FMLayout.composeSheetMinWidth,
-            minHeight: FMLayout.composeSheetMinHeight
+            minWidth: FMAppMetrics.composeSheetMinWidth,
+            minHeight: FMAppMetrics.composeSheetMinHeight
         )
         #endif
         .sheet(isPresented: $isMentionPickerPresented) {
-            // Folha aninhada mantém o material e o arredondamento de folha que já tem — a
+            // Folha aninhada mantém o estilo e o arredondamento de folha que já tem — a
             // supersessão de apresentação vale para o compose, não para as folhas que nascem
             // dele (02-UI-SPEC.md § Addendum 2, Supersessão item 1).
             MentionPickerView(initiallySelected: viewModel.selectedMentions.map(\.userID)) { mentions in
@@ -136,30 +155,21 @@ struct ComposeRecadoView: View {
     // MARK: - Barra superior (D-13)
 
     /// Três posições (02-UI-SPEC.md § Addendum 2, D-13 "Top bar"): cancelar à esquerda em
-    /// texto simples sem cor de destaque — continua fechando na hora, sem diálogo de descarte
-    /// (backstop consciente do contrato: a tela cheia do iOS já remove o fechamento por
-    /// gesto, então o risco de perda acidental é menor, não maior); título no centro no papel
-    /// de cabeçalho; enviar à direita em texto na cor de destaque (o mesmo uso reservado de
-    /// destaque de antes, relocado da folha para a barra — não um uso novo).
+    /// texto — continua fechando na hora, sem diálogo de descarte (backstop consciente do
+    /// contrato: a tela cheia do iOS já remove o fechamento por gesto, então o risco de perda
+    /// acidental é menor, não maior); título no papel de cabeçalho da barra do Material;
+    /// enviar à direita em texto na cor de destaque (o mesmo uso reservado de destaque de
+    /// antes, relocado da folha para a barra — não um uso novo).
     private var topBar: some View {
-        ZStack {
-            Text(title)
-                .font(FMTypography.heading)
-
-            HStack {
-                Button(FMCopy.cancelButtonLabel) {
-                    dismiss()
-                }
-                .buttonStyle(.plain)
-                .font(FMTypography.body)
-                .disabled(viewModel.isSubmitting)
-
-                Spacer()
-
-                submitButton
+        MDTopAppBar(title: title, isScrolled: isScrolled) {
+            Button(FMCopy.cancelButtonLabel) {
+                dismiss()
             }
+            .buttonStyle(.md(.text))
+            .disabled(viewModel.isSubmitting)
+        } trailing: {
+            submitButton
         }
-        .padding(FMSpacing.md)
     }
 
     /// A regra de habilitação é **exatamente** `viewModel.canSubmit`, sem nenhuma condição
@@ -184,10 +194,8 @@ struct ComposeRecadoView: View {
                 }
             } label: {
                 Text(ctaLabel)
-                    .font(FMTypography.body.weight(.semibold))
             }
-            .buttonStyle(.borderless)
-            .tint(FMColor.jkAccent)
+            .buttonStyle(.md(.text))
             .disabled(!viewModel.canSubmit)
         }
     }
@@ -201,24 +209,24 @@ struct ComposeRecadoView: View {
     /// dois rótulos possíveis (convite grande / linha compacta) e o carregamento dos bytes
     /// não pode rodar em dobro.
     private var photoSection: some View {
-        VStack(alignment: .leading, spacing: FMSpacing.sm) {
+        VStack(alignment: .leading, spacing: MDSpacing.s8) {
             if viewModel.stagedPhotos.isEmpty {
                 photoInvite
             } else {
                 stagedPhotoCarousel
 
-                HStack(spacing: FMSpacing.sm) {
+                HStack(spacing: MDSpacing.s8) {
                     addPhotosButton
                     Text(viewModel.stagedPhotoCounterLabel)
-                        .font(FMTypography.label)
-                        .foregroundStyle(.secondary)
+                        .mdTypography(.bodyMedium)
+                        .foregroundStyle(.md(.onSurfaceVariant))
                 }
             }
 
             if let photoCapMessage = viewModel.photoCapMessage {
                 Text(photoCapMessage)
-                    .font(FMTypography.label)
-                    .foregroundStyle(.secondary)
+                    .mdTypography(.bodyMedium)
+                    .foregroundStyle(.md(.onSurfaceVariant))
             }
         }
         .onChange(of: photoPickerSelection) { _, newItems in
@@ -232,27 +240,22 @@ struct ComposeRecadoView: View {
     }
 
     /// Convite grande sem nenhuma foto anexada: glifo de foto com sinal de mais mais a cópia
-    /// de adicionar fotos (papel de corpo, tom secundário), centrados sobre a cor de
-    /// superfície de cartão com o arredondamento de controle e a altura mínima declarada
+    /// de adicionar fotos (papel de corpo, tom de apoio), centrados sobre a superfície
+    /// `surfaceContainerHighest` com o arredondamento médio e a altura mínima declarada
     /// pelo contrato. É o rótulo do próprio seletor de fotos — não um botão separado que
     /// abre um seletor (D-13 corpo item 1); substitui o antigo espaçamento vertical extra em
     /// volta do botão de adicionar (Supersessão item 2).
     private var photoInvite: some View {
-        PhotosPicker(
+        // O rótulo é montado aqui, no ator principal, e entra no fechamento do seletor já
+        // pronto: o fechamento não é isolado e não pode chamar `mdTypography` direto.
+        let label = PhotoInviteLabel()
+
+        return PhotosPicker(
             selection: $photoPickerSelection,
             maxSelectionCount: max(0, ComposeRecadoViewModel.maxPhotos - viewModel.stagedPhotos.count),
             matching: .images
         ) {
-            VStack(spacing: FMSpacing.sm) {
-                Image(systemName: "photo.badge.plus")
-                    .font(FMTypography.heading)
-                Text(FMCopy.muralComposeAddPhotosCTA)
-                    .font(FMTypography.body)
-            }
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, minHeight: FMLayout.composePhotoInviteMinHeight)
-            .background(FMColor.jkCardSurfaceBase, in: FMLayout.controlShape)
-            .contentShape(FMLayout.controlShape)
+            label
         }
         .buttonStyle(.plain)
         .disabled(!viewModel.canAddMorePhotos)
@@ -262,13 +265,16 @@ struct ComposeRecadoView: View {
     /// quando já há fotos anexadas — mesmas cópias e mesma regra de sempre (o seletor
     /// desabilita ao chegar no teto de dez). A escuta da seleção mora em `photoSection`.
     private var addPhotosButton: some View {
-        PhotosPicker(
+        let label = MDButtonLabel(title: FMCopy.muralComposeAddPhotosCTA, systemImage: "photo.badge.plus")
+
+        return PhotosPicker(
             selection: $photoPickerSelection,
             maxSelectionCount: max(0, ComposeRecadoViewModel.maxPhotos - viewModel.stagedPhotos.count),
             matching: .images
         ) {
-            Label(FMCopy.muralComposeAddPhotosCTA, systemImage: "photo.badge.plus")
+            label
         }
+        .buttonStyle(.md(.outlined))
         .disabled(!viewModel.canAddMorePhotos)
     }
 
@@ -293,14 +299,14 @@ struct ComposeRecadoView: View {
     /// Carrossel quadrado de largura inteira das fotos anexadas — o mesmo componente e a
     /// mesma proporção (1:1) que o cartão do feed já usa (`RecadoCard.photoCarousel`), uma
     /// página por foto; o indicador de pontos só aparece com 2+ itens, regra do próprio
-    /// componente. Cantos no arredondamento de controle (aqui não há o cartão do feed em
-    /// volta para herdar raio).
+    /// componente. Cantos no arredondamento médio (aqui não há o cartão do feed em volta para
+    /// herdar o recorte).
     private var stagedPhotoCarousel: some View {
         FMPhotoCarousel(items: viewModel.stagedPhotos) { photo in
             stagedPhotoPage(photo)
         }
         .aspectRatio(1, contentMode: .fit)
-        .clipShape(FMLayout.controlShape)
+        .clipShape(MDRoundedShape(.medium))
     }
 
     /// Uma página do carrossel: a imagem dos bytes já carregados (mesma ramificação por
@@ -316,14 +322,14 @@ struct ComposeRecadoView: View {
                     stagedPhotoStateOverlay(photo)
                 }
                 // Legenda de data de captura (D-11, plano 02-09) no canto inferior ESQUERDO
-                // com recuo de FMSpacing.sm — o centro inferior é dos pontos de página e o
+                // com recuo de MDSpacing.s8 — o centro inferior é dos pontos de página e o
                 // superior direito é do estado de envio/remover: as três não competem. A
                 // publicação ainda não aconteceu, então "hoje" é o dia iminente do post; o
                 // componente decide sozinho se aparece (só quando o dia difere).
                 .overlay(alignment: .bottomLeading) {
                     if let capturedAt = photo.capturedAt {
                         FMPhotoDateBadge(capturedAt: capturedAt, postedAt: Date())
-                            .padding(FMSpacing.sm)
+                            .padding(MDSpacing.s8)
                     }
                 }
 
@@ -337,13 +343,13 @@ struct ComposeRecadoView: View {
         if let uiImage = UIImage(data: photo.data) {
             Image(uiImage: uiImage).resizable().scaledToFill()
         } else {
-            Color(.secondarySystemBackground)
+            Rectangle().fill(MDRoleStyle(.surfaceContainerHighest))
         }
         #elseif os(macOS)
         if let nsImage = NSImage(data: photo.data) {
             Image(nsImage: nsImage).resizable().scaledToFill()
         } else {
-            Color(.controlBackgroundColor)
+            Rectangle().fill(MDRoleStyle(.surfaceContainerHighest))
         }
         #endif
     }
@@ -358,59 +364,59 @@ struct ComposeRecadoView: View {
             .background(MDRoleStyle(FMProgressRoles.onPhotoDisc.background), in: Circle())
     }
 
-    /// Os quatro estados de envio por foto, preservados verbatim como sobreposição da página
-    /// do carrossel (antes, da miniatura): `pending`/`uploading` escurecem e mostram
-    /// progresso — o mesmo desenho nos dois, em ramos separados de propósito, um por estado
-    /// (as três etapas de envio — presign, PUT, confirm — nunca deixam a pessoa sem sinal);
-    /// `failed` mostra ícone de retentativa + o rótulo de falha, ligado ao método de
-    /// retentativa por foto do view-model; `uploaded` não sobrepõe nada.
+    /// Véu sobre a foto em preparo: o scrim do Material, com a opacidade do token.
+    private var photoScrim: some View {
+        Rectangle().fill(MDRoleStyle(MDScrimMetrics.color, opacity: MDScrimMetrics.opacity))
+    }
+
+    /// Os quatro estados de envio por foto, preservados como sobreposição da página do
+    /// carrossel (antes, da miniatura), decididos por `stagedPhotoOverlay(for:)`: em envio,
+    /// véu e progresso; `failed` mostra o véu e o rótulo de falha com ícone de retentativa
+    /// sobre superfície inversa (legível sobre qualquer foto), ligado ao método de retentativa
+    /// por foto do view-model; `uploaded` não sobrepõe nada.
     @ViewBuilder
     private func stagedPhotoStateOverlay(_ photo: ComposeRecadoViewModel.StagedPhoto) -> some View {
-        switch photo.uploadState {
-        case .pending:
-            Color.black.opacity(0.35)
-            onPhotoProgress
-        case .uploading:
-            Color.black.opacity(0.35)
-            onPhotoProgress
-        case .failed:
-            Color.black.opacity(0.35)
-            Button {
-                Task { await viewModel.retryUpload(photoID: photo.id) }
-            } label: {
-                VStack(spacing: FMSpacing.xs) {
-                    Image(systemName: "arrow.clockwise.circle.fill")
-                    Text(FMCopy.muralComposePhotoUploadFailedLabel)
-                        .font(FMTypography.label)
-                }
-                .foregroundStyle(.white)
-            }
-        case .uploaded:
+        switch Self.stagedPhotoOverlay(for: photo.uploadState) {
+        case .none:
             EmptyView()
+        case .progress:
+            ZStack {
+                photoScrim
+                onPhotoProgress
+            }
+        case .failed:
+            ZStack {
+                photoScrim
+                Button {
+                    Task { await viewModel.retryUpload(photoID: photo.id) }
+                } label: {
+                    FMOnPhotoLabel(FMCopy.muralComposePhotoUploadFailedLabel, systemImage: "arrow.clockwise.circle.fill")
+                }
+                .buttonStyle(.plain)
+            }
         }
     }
 
-    /// `xmark.circle.fill` em `.secondary` — remover uma foto ainda não publicada é uma
-    /// edição desfazível, nunca a remoção de dado real (§Color, "não destrutivo"). Área
-    /// tocável de `FMLayout.minTapTarget`, no canto superior direito de cada página do
-    /// carrossel.
+    /// Remover uma foto ainda não publicada é uma edição desfazível, nunca a remoção de dado
+    /// real (§Color, "não destrutivo"): botão de ícone tonal no canto superior direito de
+    /// cada página do carrossel, com a área tocável mínima do pacote.
     private func removeStagedPhotoButton(_ photo: ComposeRecadoViewModel.StagedPhoto) -> some View {
-        Button {
+        MDIconButton(
+            systemImage: "xmark",
+            accessibilityLabel: FMCopy.muralComposeRemovePhotoAccessibilityLabel,
+            variant: .tonal
+        ) {
             viewModel.removePhoto(id: photo.id)
-        } label: {
-            Image(systemName: "xmark.circle.fill")
-                .foregroundStyle(.secondary)
-                .frame(minWidth: FMLayout.minTapTarget, minHeight: FMLayout.minTapTarget)
-                .contentShape(Rectangle())
         }
+        .padding(MDSpacing.s8)
     }
 
     // MARK: - Linhas de opção (D-13, corpo item 3)
 
     /// Cada opção do compose é uma linha própria de largura inteira abaixo da legenda, com
-    /// `FMSpacing.md` entre elas (02-UI-SPEC.md § Addendum 2, D-13 corpo item 3).
+    /// `MDSpacing.s16` entre elas (02-UI-SPEC.md § Addendum 2, D-13 corpo item 3).
     private var optionRows: some View {
-        VStack(alignment: .leading, spacing: FMSpacing.md) {
+        VStack(alignment: .leading, spacing: MDSpacing.s16) {
             mentionSection
 
             // Linha de localização (D-12, plano 02-10) — imediatamente abaixo da linha de
@@ -428,7 +434,7 @@ struct ComposeRecadoView: View {
     // MARK: - Localização (plano 02-10, D-12)
 
     /// Dois estados (02-UI-SPEC.md § Addendum, D-12 item 1): sem localização, só o botão de
-    /// adicionar (mesmo formato de `Label` do gatilho de menção — nenhuma linha de campo);
+    /// adicionar (mesmo chip de ação do gatilho de menção — nenhuma linha de campo);
     /// com localização, o campo do design system com pino de destaque, rótulo editável e
     /// limpar neutro, ligado às mutações do view-model.
     @ViewBuilder
@@ -440,10 +446,8 @@ struct ComposeRecadoView: View {
                 onClear: { viewModel.clearLocation() }
             )
         } else {
-            Button {
+            MDChip(FMCopy.muralComposeAddLocationCTA, kind: .assist, systemImage: "mappin.and.ellipse") {
                 isLocationSearchPresented = true
-            } label: {
-                Label(FMCopy.muralComposeAddLocationCTA, systemImage: "mappin.and.ellipse")
             }
         }
     }
@@ -459,7 +463,7 @@ struct ComposeRecadoView: View {
     /// orientação, não erro de publicação; o recado salva igual).
     @ViewBuilder
     private var reminderSection: some View {
-        VStack(alignment: .leading, spacing: FMSpacing.xs) {
+        VStack(alignment: .leading, spacing: MDSpacing.s4) {
             if let reminder = viewModel.selectedReminder,
                let offset = ReminderOffset(rawValue: reminder.remindOffsetSeconds) {
                 FMReminderField(
@@ -468,23 +472,21 @@ struct ComposeRecadoView: View {
                     onClear: { viewModel.clearReminder() }
                 )
             } else {
-                Button {
+                MDChip(FMCopy.muralComposeAddReminderCTA, kind: .assist, systemImage: "bell") {
                     isReminderConfigPresented = true
-                } label: {
-                    Label(FMCopy.muralComposeAddReminderCTA, systemImage: "bell")
                 }
             }
 
             if viewModel.selectedReminder != nil, viewModel.isNotificationsDenied {
                 Text(FMCopy.muralComposeReminderNotificationsOffNotice)
-                    .font(FMTypography.label)
-                    .foregroundStyle(.secondary)
+                    .mdTypography(.bodyMedium)
+                    .foregroundStyle(.md(.onSurfaceVariant))
             }
 
             if let hint = viewModel.reminderInvalidHint {
                 Text(hint)
-                    .font(FMTypography.label)
-                    .foregroundStyle(.secondary)
+                    .mdTypography(.bodyMedium)
+                    .foregroundStyle(.md(.onSurfaceVariant))
             }
         }
     }
@@ -493,10 +495,8 @@ struct ComposeRecadoView: View {
 
     @ViewBuilder
     private var mentionSection: some View {
-        Button {
+        MDChip(FMCopy.muralComposeMentionPickerTrigger, kind: .assist, systemImage: "person.crop.circle.badge.plus") {
             isMentionPickerPresented = true
-        } label: {
-            Label(FMCopy.muralComposeMentionPickerTrigger, systemImage: "person.crop.circle.badge.plus")
         }
 
         if !viewModel.selectedMentions.isEmpty {
@@ -516,5 +516,23 @@ struct ComposeRecadoView: View {
         case .new: FMCopy.muralComposeSubmitCTANew
         case .editing: FMCopy.muralComposeSubmitCTAEditing
         }
+    }
+}
+
+/// Rótulo do convite grande de foto: glifo, cópia e o bloco de superfície com a altura mínima
+/// do contrato. Tipo próprio (e não uma `some View` solta) para poder entrar no fechamento do
+/// `PhotosPicker`, que é `@Sendable`.
+private struct PhotoInviteLabel: View {
+    var body: some View {
+        VStack(spacing: MDSpacing.s8) {
+            Image(systemName: "photo.badge.plus")
+                .mdTypography(.titleLarge)
+            Text(FMCopy.muralComposeAddPhotosCTA)
+                .mdTypography(.bodyLarge)
+        }
+        .foregroundStyle(.md(.onSurfaceVariant))
+        .frame(maxWidth: .infinity, minHeight: FMAppMetrics.composePhotoInviteMinHeight)
+        .background(MDRoleStyle(.surfaceContainerHighest), in: MDRoundedShape(.medium))
+        .contentShape(MDRoundedShape(.medium))
     }
 }
