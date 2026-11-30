@@ -263,4 +263,22 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertEqual(device.resumeCount, 1, "a conta que entra volta a poder registrar o aparelho")
         XCTAssertEqual(device.signOutCount, 0)
     }
+
+    func testSignOutFromNoHouseholdGateEndsSession() async {
+        KeychainTokenStore.save(TokenPair(accessToken: "access", refreshToken: "refresh-10"))
+        let device = FakeDevicePushSession()
+        let transport = SessionStubTransport(householdReply: .noHousehold)
+        let (store, clearer) = makeStore(transport: transport, devicePush: device)
+        await store.hydrate()
+        XCTAssertEqual(store.state, .needsHousehold)
+
+        await store.signOut()
+
+        XCTAssertEqual(store.state, .signedOut)
+        XCTAssertNil(KeychainTokenStore.read())
+        let bodies = await transport.logoutBodies()
+        XCTAssertEqual(bodies.count, 1, "o servidor fica sabendo do logout também de quem não tem casa")
+        XCTAssertEqual(device.signOutCount, 1)
+        XCTAssertEqual(clearer.clearCount, 2, "uma limpeza pela casa que não existe, outra pela saída")
+    }
 }

@@ -10,6 +10,9 @@ import SwiftUI
 /// pessoa entra na casa por um código de convite ou por um link `fridgemagnet://join/<CODE>`, cujo
 /// código guardado em `DeepLinkRouter` é consumido aqui assim que este gate aparece de
 /// verdade, nunca antes (D-02).
+///
+/// Sair da conta (achado A2; decisão do Joel de 29/11/2026): botão de texto neutro abaixo do
+/// conteúdo, nos dois modos, com o mesmo diálogo da aba Casa (`signOutConfirmation`).
 struct OnboardingView: View {
     private enum Mode: Hashable, Sendable {
         case create
@@ -21,6 +24,7 @@ struct OnboardingView: View {
     @State private var mode: Mode = .create
     @State private var viewModel = OnboardingViewModel()
     @State private var joinViewModel = JoinByCodeViewModel()
+    @State private var isSignOutConfirmationPresented = false
 
     var body: some View {
         VStack(spacing: MDSpacing.s24) {
@@ -41,6 +45,14 @@ struct OnboardingView: View {
             }
 
             Spacer()
+
+            // Fora do `switch`: aparece nos dois modos. Neutro (sem `role: .destructive`):
+            // encerra a sessão neste aparelho, não apaga nada.
+            Button(FMCopy.sessionSignOutLabel) {
+                isSignOutConfirmationPresented = true
+            }
+            .buttonStyle(.md(.text))
+            .disabled(Self.isSignOutDisabled(isCreating: viewModel.isSubmitting, isJoining: joinViewModel.isSubmitting))
         }
         .padding(MDSpacing.s24)
         .task {
@@ -49,6 +61,15 @@ struct OnboardingView: View {
         .onChange(of: deepLinkRouter.pendingJoinCode) { _, _ in
             applyPendingDeepLinkIfNeeded()
         }
+        .signOutConfirmation(isPresented: $isSignOutConfirmationPresented) {
+            Task { await sessionStore.signOut() }
+        }
+    }
+
+    /// "Sair da conta" fica indisponível enquanto a criação da casa ou a entrada com código
+    /// estão em andamento — a resposta do servidor chegaria a uma sessão que já saiu.
+    static func isSignOutDisabled(isCreating: Bool, isJoining: Bool) -> Bool {
+        isCreating || isJoining
     }
 
     /// Consome um código pendente de `fridgemagnet://join/<CODE>` (D-02): tanto no primeiro
