@@ -141,23 +141,36 @@ struct SotoS3ObjectStorageClient: ObjectStorageClient {
         }
     }
 
+    /// O laço de `deleteObjects`, com o apagamento de um lote injetável para teste: tenta todos
+    /// os lotes, mesmo depois de um com falha por chave, soma as falhas que cada um devolve e,
+    /// se a soma não for zero, lança `ObjectStorageDeleteError` com ela. Um erro lançado pelo
+    /// próprio lote (rede, credencial) propaga na hora, como antes. Lista vazia não chama o lote.
+    static func deleteInBatches(
+        _ keys: [String],
+        deleteBatch: ([String]) async throws -> Int
+    ) async throws {
+        var failedCount = 0
+        for batch in deleteBatches(keys) {
+            failedCount += try await deleteBatch(batch)
+        }
+        if failedCount > 0 {
+            throw ObjectStorageDeleteError(failedCount: failedCount)
+        }
+    }
+
     /// Remoção em lotes de até 1000 chaves — lista vazia devolve sem chamada de rede (o `destroy`
     /// de um recado sem fotos, plano 02-01, já depende deste comportamento contra o
     /// `NoopObjectStorageClient`). Com `quiet: true` a resposta só lista as falhas por chave, que
     /// a S3 devolve sem lançar: qualquer falha vira `ObjectStorageDeleteError` (só a contagem).
     /// Apagar chave que já não existe é sucesso na S3.
     func deleteObjects(keys: [String]) async throws {
-        var failedCount = 0
-        for batch in Self.deleteBatches(keys) {
+        try await Self.deleteInBatches(keys) { batch in
             let objects = batch.map { S3.ObjectIdentifier(key: $0) }
             let output = try await s3.deleteObjects(
                 bucket: bucketName,
                 delete: S3.Delete(objects: objects, quiet: true)
             )
-            failedCount += output.errors?.count ?? 0
-        }
-        if failedCount > 0 {
-            throw ObjectStorageDeleteError(failedCount: failedCount)
+            return output.errors?.count ?? 0
         }
     }
 
