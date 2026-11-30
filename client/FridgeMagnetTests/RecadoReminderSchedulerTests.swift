@@ -126,18 +126,26 @@ final class RecadoReminderSchedulerTests: XCTestCase {
         return UNNotificationRequest(identifier: identifier, content: UNMutableNotificationContent(), trigger: trigger)
     }
 
+    /// Lembrete pendente na forma que `schedule` grava: `userInfo` com o recado e o instante do
+    /// evento (mesmos tipos de property list), mais o nome do autor quando houver.
     private func calendarRequest(
         identifier: String,
         title: String,
         body: String,
         author: String?,
-        fireDate: Date
+        fireDate: Date,
+        recadoID: UUID = UUID(),
+        eventAt: Date? = nil
     ) -> UNNotificationRequest {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.categoryIdentifier = RecadoReminderScheduler.categoryIdentifier
-        if let author { content.userInfo = [RecadoReminderScheduler.userInfoAuthorNameKey: author] }
+        content.userInfo = [
+            RecadoReminderScheduler.userInfoRecadoIDKey: recadoID.uuidString,
+            RecadoReminderScheduler.userInfoEventAtKey: (eventAt ?? fireDate).timeIntervalSince1970,
+        ]
+        if let author { content.userInfo[RecadoReminderScheduler.userInfoAuthorNameKey] = author }
         let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute, .second], from: fireDate)
         return UNNotificationRequest(
             identifier: identifier,
@@ -434,13 +442,18 @@ final class RecadoReminderSchedulerTests: XCTestCase {
         let center = FakeNotificationCenter()
         let requester = FakeReminderAuthorizationRequester()
         let eventFire = now.addingTimeInterval(3600)
-        let oldID = RecadoReminderScheduler.requestIdentifier(for: UUID())
+        let oldRecadoID = UUID()
+        let oldEventAt = eventFire.addingTimeInterval(3600)
+        let oldID = RecadoReminderScheduler.requestIdentifier(for: oldRecadoID)
         let genericID = RecadoReminderScheduler.requestIdentifier(for: UUID())
         let snoozedID = RecadoReminderScheduler.requestIdentifier(for: UUID())
         let otherContent = UNMutableNotificationContent()
         otherContent.title = "Remédio da Ana"
         center.pendingRequests = [
-            calendarRequest(identifier: oldID, title: "Exame de sangue do Carlos", body: "Evento às 10:00 · em 1 h", author: nil, fireDate: eventFire),
+            calendarRequest(
+                identifier: oldID, title: "Exame de sangue do Carlos", body: "Evento às 10:00 · em 1 h",
+                author: nil, fireDate: eventFire, recadoID: oldRecadoID, eventAt: oldEventAt
+            ),
             calendarRequest(identifier: genericID, title: FMCopy.muralReminderNotificationTitle(autor: "Ana"), body: "x", author: "Ana", fireDate: eventFire),
             pendingSnoozedRequest(identifier: snoozedID),
             UNNotificationRequest(identifier: "outro-aviso", content: otherContent, trigger: nil),
@@ -455,6 +468,18 @@ final class RecadoReminderSchedulerTests: XCTestCase {
         XCTAssertEqual(rewritten.content.body, "Evento às 10:00 · em 1 h", "o corpo fica")
         XCTAssertEqual(rewritten.content.categoryIdentifier, RecadoReminderScheduler.categoryIdentifier)
         XCTAssertEqual(fireDate(of: rewritten), eventFire, "o disparo não muda")
+        // O adiar e o toque no lembrete leem o recado e o evento do `userInfo`: a reescrita
+        // não pode perdê-los.
+        XCTAssertEqual(
+            rewritten.content.userInfo[RecadoReminderScheduler.userInfoRecadoIDKey] as? String,
+            oldRecadoID.uuidString,
+            "o recado do lembrete fica"
+        )
+        XCTAssertEqual(
+            rewritten.content.userInfo[RecadoReminderScheduler.userInfoEventAtKey] as? TimeInterval,
+            oldEventAt.timeIntervalSince1970,
+            "o instante do evento fica"
+        )
         XCTAssertTrue(center.removedIdentifiers.isEmpty)
         XCTAssertEqual(requester.requestCount, 0, "reescrever nunca pede permissão")
     }
