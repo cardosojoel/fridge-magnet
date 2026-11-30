@@ -343,6 +343,40 @@ final class SessionCoordinatorTests: XCTestCase {
         )
     }
 
+    /// A conferência de dentro da renovação: o 401 é da conta X e a sessão guardada passa a
+    /// ser a de Y entre a conferência de `refresh` e a leitura do Keychain (a leitura injetada
+    /// grava Y antes de ler, no ponto exato da corrida). Sem a conferência depois da leitura,
+    /// a renovação usaria o token de renovação de Y e repetiria o pedido de X como Y.
+    func testSessionReplacedBetweenTheCheckAndTheKeychainReadIsNotRenewed() async {
+        KeychainTokenStore.save(TokenPair(accessToken: "access-x", refreshToken: "refresh-x"))
+        let accountY = TokenPair(accessToken: "access-y", refreshToken: "refresh-y")
+        let transport = RotatingRefreshTransport(validRefreshToken: "refresh-y")
+        let session = SessionCoordinator(loadSession: {
+            KeychainTokenStore.save(accountY)
+            return KeychainTokenStore.load()
+        })
+        let client = APIClient(transport: transport, baseURL: url(), session: session)
+        let ended = Flag()
+        let established = CallCounter()
+        await client.setSessionExpiredHandler { await ended.set() }
+        await client.setSessionEstablishedHandler { await established.increment() }
+
+        do {
+            _ = try await client.currentHousehold()
+            XCTFail("o pedido da conta X deveria terminar como sessão encerrada")
+        } catch {
+            XCTAssertEqual(error as? APIClientError, .sessionExpired)
+        }
+
+        let refreshCount = await transport.refreshCallCount
+        XCTAssertEqual(refreshCount, 0, "o token de renovação de Y não é usado pelo pedido de X")
+        XCTAssertEqual(KeychainTokenStore.read(), accountY, "a sessão de Y fica intacta")
+        let endedFlag = await ended.value
+        XCTAssertFalse(endedFlag, "nenhum aviso de sessão encerrada: Y continua dentro")
+        let establishedCount = await established.count
+        XCTAssertEqual(establishedCount, 0, "nenhuma renovação, nenhum reenvio do aparelho")
+    }
+
     func testAppClientsShareOneCoordinatorAndInjectedClientsDoNot() {
         XCTAssertTrue(APIClient().session === SessionCoordinator.shared, "todo APIClient() do app usa o coordenador do app")
         XCTAssertTrue(APIClient().session === APIClient().session)
