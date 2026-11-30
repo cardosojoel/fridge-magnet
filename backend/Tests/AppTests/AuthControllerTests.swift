@@ -227,6 +227,28 @@ final class AuthControllerTests: XCTestCase {
         }
     }
 
+    func testUpdateProfileRejectsUnknownGenderSentinel() async throws {
+        try await TestSupport.withApp { app in
+            let user = try await TestSupport.createTestUser(app: app, displayName: "Ana")
+            let userID = try user.requireID()
+            let token = try await TestSupport.makeAccessToken(app: app, userID: userID)
+
+            try await app.testable().test(
+                .PATCH, "/api/v1/auth/profile",
+                beforeRequest: { (req: inout XCTHTTPRequest) async throws in
+                    req.headers.bearerAuthorization = BearerAuthorization(token: token)
+                    try req.content.encode(["gender": "_unknown"], as: .json)
+                },
+                afterResponse: { (res: XCTHTTPResponse) async throws in
+                    XCTAssertEqual(res.status, .badRequest)
+                }
+            )
+
+            let reloaded = try await User.find(userID, on: app.db)
+            XCTAssertNil(reloaded?.gender, "nada gravado")
+        }
+    }
+
     func testUpdateProfileWithoutBearerIsRejected() async throws {
         try await TestSupport.withApp { app in
             try await app.testable().test(

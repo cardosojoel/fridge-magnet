@@ -108,22 +108,55 @@ struct SessionService {
         }
     }
 
-    /// Marca `revoked_at` da linha correspondente. Idempotente e sempre silencioso — exista
-    /// o token ou não, `revoke` nunca lança, para não vazar ao chamador se um logout já
-    /// havia acontecido antes.
-    func revoke(presentedToken: String, on database: any Database) async throws {
+    /// Marca `revoked_at` da linha correspondente. Idempotente e silencioso para quem chama a
+    /// rota — exista o token ou não, a resposta HTTP é a mesma. Devolve o `user_id` só quando
+    /// o token apresentado ainda valia como credencial daquele login (achado A1): vivo (não
+    /// revogado e não vencido), ou já rotacionado e não vencido.
+    ///
+    /// O caso rotacionado é a corrida do cliente com rede fraca: a renovação com o token sai,
+    /// a pessoa sai da conta e o logout sai com o mesmo token, e o servidor processa a
+    /// renovação primeiro. Esse logout continua sendo o fim daquele login: a família inteira
+    /// é revogada (o par que a renovação acabou de emitir junto) e o aparelho é desligado,
+    /// mesmo que o app feche antes de receber a resposta da renovação. Quem tem um token
+    /// rotacionado já derruba a família pelo `/refresh` (detecção de reuso em `rotate`), então
+    /// aceitá-lo aqui não dá poder novo a ninguém. Um token revogado pelo próprio logout
+    /// (`replaced_by_id` nulo) continua não valendo nada.
+    @discardableResult
+    func revoke(presentedToken: String, on database: any Database) async throws -> UUID? {
         let tokenHash = Self.hash(presentedToken)
         guard let sql = database as? SQLDatabase else {
             fatalError("SessionService.revoke exige um SQLDatabase (FluentSQL escape hatch)")
         }
-        try await sql.raw("""
+        if let row = try await sql.raw("""
             UPDATE refresh_tokens SET revoked_at = now()
             WHERE token_hash = \(bind: tokenHash) AND revoked_at IS NULL
-            """).run()
+            RETURNING user_id, (expires_at > now()) AS still_valid
+            """).first()
+        {
+            guard try row.decode(column: "still_valid", as: Bool.self) else {
+                return nil
+            }
+            return try row.decode(column: "user_id", as: UUID.self)
+        }
+        // Comando separado de propósito: se uma rotação deste token estava em andamento, o
+        // UPDATE acima esperou a trava dela e não achou linha viva; esta leitura já vê a
+        // rotação gravada, com o descendente.
+        guard let rotated = try await sql.raw("""
+            SELECT user_id, family_id FROM refresh_tokens
+            WHERE token_hash = \(bind: tokenHash)
+              AND replaced_by_id IS NOT NULL
+              AND expires_at > now()
+            """).first()
+        else {
+            return nil
+        }
+        try await revokeFamily(familyID: try rotated.decode(column: "family_id", as: UUID.self), on: database)
+        return try rotated.decode(column: "user_id", as: UUID.self)
     }
 
-    /// Revoga toda a família de um refresh token roubado/reapresentado — chamada só por
-    /// `rotate` na detecção de reuso (T-04-01, plano 01-04 Task 2). Um único `UPDATE`
+    /// Revoga toda a família de um refresh token roubado/reapresentado — chamada por
+    /// `rotate` na detecção de reuso (T-04-01, plano 01-04 Task 2) e por `revoke` quando o
+    /// logout chega com um token já rotacionado. Um único `UPDATE`
     /// afeta toda a cadeia de rotações daquele login de uma vez; um segundo login do mesmo
     /// usuário tem `family_id` diferente e não é afetado.
     func revokeFamily(familyID: UUID, on database: any Database) async throws {
@@ -184,7 +217,7 @@ struct SessionService {
             id: userID,
             displayName: user.displayName,
             email: email,
-            gender: user.gender.flatMap(Gender.init(rawValue:))
+            gender: user.gender.flatMap { Gender(knownRawValue: $0) }
         )
 
         let response = SessionResponse(

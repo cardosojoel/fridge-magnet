@@ -3,10 +3,25 @@ import Foundation
 /// Papel de um membro dentro de uma casa (IDENT-06). Nunca aceito do cliente na criação da
 /// casa — de propósito, `MemberRole` não aparece em `CreateHouseholdRequest`: o papel do
 /// criador é sempre `.admin`, decidido no servidor (T-02-03).
-public enum MemberRole: String, Codable, Sendable {
+/// Valor novo do servidor vira `.unknown` só na leitura do cliente; o servidor continua
+/// recusando qualquer valor fora do conjunto.
+public enum MemberRole: String, Codable, Sendable, CaseIterable, WireEnum {
     case admin
     case adulto
     case crianca
+    /// Papel que esta versão do app não conhece (A18) — só nasce de leitura tolerante de
+    /// resposta; nunca dá permissão de admin na interface e nunca é enviado ao servidor.
+    case unknown = "_unknown"
+
+    public static var unknownCase: MemberRole { .unknown }
+
+    public init(from decoder: any Decoder) throws {
+        self = try Self.decodeWire(from: decoder)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        try encodeWire(to: encoder)
+    }
 }
 
 /// Corpo de `POST /api/v1/households`.
@@ -64,6 +79,19 @@ public struct JoinHouseholdRequest: Codable, Sendable {
 
     public init(code: String) {
         self.code = code
+    }
+}
+
+/// Corpo opcional de `DELETE /api/v1/households/current/membership` (A8). Só existe quando a
+/// pessoa confirmou apagar a casa, e nomeia a casa que ela viu no diálogo. Só vale quando quem
+/// sai é o último membro e o id é o da casa dela: aí a casa e tudo o que há nela são apagados.
+/// Id de outra casa não apaga nada. Com outros membros o servidor ignora o corpo. Sem corpo,
+/// não há confirmação.
+public struct LeaveHouseholdRequest: Codable, Sendable {
+    public var confirmsDeletionOfHouseholdID: UUID
+
+    public init(confirmsDeletionOfHouseholdID: UUID) {
+        self.confirmsDeletionOfHouseholdID = confirmsDeletionOfHouseholdID
     }
 }
 

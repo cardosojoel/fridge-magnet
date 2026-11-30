@@ -18,7 +18,9 @@ public enum APIErrorCode: String, Codable, Sendable {
     case inviteExpired
     case validation
     case internalError
-    /// `POST /api/v1/households` quando o usuário já pertence a uma casa (409) — plano 01-02.
+    /// `POST /api/v1/households` e `POST /api/v1/households/join` quando o usuário já pertence
+    /// a uma casa (409) — plano 01-02; `join` desde o achado A5 (decisão do Joel de 29/11/2026,
+    /// item 1).
     case alreadyMember
     /// `PATCH /api/v1/households/current/members/:memberID/role` (409) — rebaixar este
     /// membro deixaria a casa sem nenhum admin. Plano 01-06; reaproveitado pelo plano 01-10
@@ -41,6 +43,11 @@ public enum APIErrorCode: String, Codable, Sendable {
     /// bucket (409) — o confirm faz `HEAD` contra o armazenamento antes de gravar a linha.
     /// Plano 02-04, 02-RESEARCH.md Pitfall 3.
     case photoNotUploaded
+    /// `DELETE /api/v1/households/current/membership` (409) — quem sai é o único membro da
+    /// casa e não confirmou apagá-la, ou confirmou apagar outra casa (`LeaveHouseholdRequest`).
+    /// Nada é apagado; o app recarrega a casa e pede a confirmação. Achado A8, decisão do Joel
+    /// de 29/11/2026, item 2.
+    case householdDeletionNotConfirmed
 }
 
 /// Corpo de erro padrão devolvido por qualquer rota da API.

@@ -24,6 +24,8 @@ private struct ReminderValidationError: Error {}
 /// `POST /api/v1/recados`, `GET /api/v1/recados`, `PATCH /api/v1/recados/:recadoID`,
 /// `DELETE /api/v1/recados/:recadoID` — plano 02-01 (MURAL-01 parte texto, MURAL-05),
 /// menções estruturadas + fan-out de push por menção plano 02-02 (MURAL-02, MURAL-03).
+/// `POST /api/v1/recados/reminders/active` (A10) responde quais dos lembretes pendentes num
+/// aparelho ainda pertencem a recado vivo da casa, para o aparelho podar os que não valem mais.
 ///
 /// Toda rota deste controller roda atrás de `HouseholdContextMiddleware`: não existe aqui o
 /// caso de bootstrap sem casa que `HouseholdController.create`/`join` têm — um recado só
@@ -98,6 +100,9 @@ struct RecadoController: RouteCollection {
         scoped.delete(":recadoID", "pin", use: unpin)
         // D-15: arquivar — mesma linha de defesa autor-ou-admin das rotas de fixação.
         scoped.put(":recadoID", "archive", use: archive)
+        // A10: o aparelho pergunta quais dos lembretes pendentes nele continuam vivos. Mesmo
+        // molde de `POST photos/urls` (componentes constantes, sem disputa com `:recadoID`).
+        scoped.post("reminders", "active", use: activeReminders)
         // Grupo admin derivado de `scoped` (que já carrega MentionPushDispatchMiddleware e
         // HouseholdContextMiddleware) — derivado de `authenticated`, `req.householdContext`
         // ainda seria nulo na hora da checagem de papel e o middleware negaria tudo com 403.
@@ -165,7 +170,9 @@ struct RecadoController: RouteCollection {
         // id fora da casa recusa a request inteira, nada é persistido (T-02-09).
         let mentionedUserIDs: [UUID]
         do {
-            mentionedUserIDs = try await Self.resolveHouseholdMemberUserIDs(body.mentionedUserIDs, on: req.scopedDB)
+            mentionedUserIDs = try await Self.resolveHouseholdMemberUserIDs(
+                body.mentionedUserIDs, householdID: context.householdID, on: req.scopedDB
+            )
         } catch is MentionValidationError {
             return try Self.errorResponse(
                 code: .notHouseholdMember,
@@ -211,8 +218,6 @@ struct RecadoController: RouteCollection {
             recipients: mentionedUserIDs,
             authorID: userID,
             authorName: user.displayName ?? "Alguém",
-            text: normalizedText,
-            hasPhotos: false,
             isComment: false
         )
 
@@ -389,33 +394,39 @@ struct RecadoController: RouteCollection {
             )
         }
 
-        let requestedMentionIDs: [UUID]
-        do {
-            requestedMentionIDs = try await Self.resolveHouseholdMemberUserIDs(body.mentionedUserIDs, on: req.scopedDB)
-        } catch is MentionValidationError {
-            return try Self.errorResponse(
-                code: .notHouseholdMember,
-                message: "Um ou mais pessoas marcadas não pertencem a esta casa.",
-                status: .unprocessableEntity
-            )
-        }
-
-        // Substitui o conjunto de menções: as retiradas somem, as acrescentadas entram, as
-        // que permanecem mantêm o created_at original (nunca apagadas+recriadas). Só o
-        // conjunto ACRESCENTADO nesta edição dispara push (Task 2) — evita re-notificar quem
-        // já estava marcado a cada novo PATCH.
+        // Menções com semântica de PRESENÇA (A11): `nil` — chave ausente ou nula — não toca
+        // nenhuma linha; uma lista é o conjunto novo inteiro. Só os ids ACRESCENTADOS passam
+        // pela validação de pertença: uma marcação que já existia continua válida mesmo que a
+        // pessoa tenha saído da casa depois (revalidar tudo daria 422 ao corrigir a digitação
+        // de um recado antigo). Validação ANTES de qualquer gravação, como antes.
         let existingMentions = try await RecadoMention.query(on: req.scopedDB)
             .filter(\.$recado.$id == recadoID)
             .all()
         let existingMentionedUserIDs = Set(existingMentions.map(\.$mentionedUser.id))
-        let requestedSet = Set(requestedMentionIDs)
+        var removedMentions: [RecadoMention] = []
+        var addedUserIDs: [UUID] = []
+        if let requestedMentionIDs = body.mentionedUserIDs {
+            let candidates = requestedMentionIDs.filter { !existingMentionedUserIDs.contains($0) }
+            do {
+                addedUserIDs = try await Self.resolveHouseholdMemberUserIDs(
+                    candidates, householdID: context.householdID, on: req.scopedDB
+                )
+            } catch is MentionValidationError {
+                return try Self.errorResponse(
+                    code: .notHouseholdMember,
+                    message: "Um ou mais pessoas marcadas não pertencem a esta casa.",
+                    status: .unprocessableEntity
+                )
+            }
+            let requestedSet = Set(requestedMentionIDs)
+            removedMentions = existingMentions.filter { !requestedSet.contains($0.$mentionedUser.id) }
+        }
 
-        let removedMentions = existingMentions.filter { !requestedSet.contains($0.$mentionedUser.id) }
+        // As retiradas somem, as acrescentadas entram, as que permanecem mantêm o created_at
+        // original. Só o conjunto ACRESCENTADO dispara push.
         for mention in removedMentions {
             try await mention.delete(on: req.scopedDB)
         }
-
-        let addedUserIDs = requestedMentionIDs.filter { !existingMentionedUserIDs.contains($0) }
         for mentionedUserID in addedUserIDs {
             let mention = RecadoMention(
                 householdID: recado.$household.id,
@@ -426,9 +437,9 @@ struct RecadoController: RouteCollection {
         }
 
         recado.text = normalizedText
-        // Substituição, mesma semântica das menções (D-12): editar sem enviar localização
-        // limpa as três colunas — resultado nulo aqui grava `nil` nas três, de propósito,
-        // nunca uma omissão.
+        // Substituição (D-12; a única que restou, as menções agora são presença): editar
+        // sem enviar localização limpa as três colunas — resultado nulo aqui grava `nil`
+        // nas três, de propósito, nunca uma omissão.
         recado.locationText = normalizedLocation?.text
         recado.locationLat = normalizedLocation?.lat
         recado.locationLng = normalizedLocation?.lng
@@ -454,8 +465,6 @@ struct RecadoController: RouteCollection {
             recipients: addedUserIDs,
             authorID: recado.$author.id,
             authorName: user.displayName ?? "Alguém",
-            text: normalizedText,
-            hasPhotos: false,
             isComment: false
         )
 
@@ -697,7 +706,9 @@ struct RecadoController: RouteCollection {
         // create(recado): um id fora da casa recusa o comentário inteiro, nada é persistido.
         let mentionedUserIDs: [UUID]
         do {
-            mentionedUserIDs = try await Self.resolveHouseholdMemberUserIDs(body.mentionedUserIDs, on: req.scopedDB)
+            mentionedUserIDs = try await Self.resolveHouseholdMemberUserIDs(
+                body.mentionedUserIDs, householdID: context.householdID, on: req.scopedDB
+            )
         } catch is MentionValidationError {
             return try Self.errorResponse(
                 code: .notHouseholdMember,
@@ -734,8 +745,6 @@ struct RecadoController: RouteCollection {
             recipients: mentionedUserIDs,
             authorID: userID,
             authorName: user.displayName ?? "Alguém",
-            text: trimmedText,
-            hasPhotos: false,
             isComment: true
         )
 
@@ -925,6 +934,42 @@ struct RecadoController: RouteCollection {
         return try Self.jsonResponse(dtos, status: .ok)
     }
 
+    // MARK: POST /api/v1/recados/reminders/active
+
+    /// A10 — dos ids pedidos, quais são recados desta casa que existem, não estão arquivados e
+    /// têm o par de lembrete. Sem filtro de horário (o adiamento vive depois do disparo) e sem
+    /// distinção de papel: apagado e arquivado respondem igual, então a rota não revela se um
+    /// recado só foi arquivado. Teto de tamanho validado antes de qualquer consulta.
+    @Sendable
+    func activeReminders(req: Request) async throws -> Response {
+        guard let context = req.householdContext else {
+            throw Abort(.forbidden)
+        }
+        let body = try req.content.decode(ActiveReminderLookupRequest.self)
+        guard body.recadoIDs.count <= ActiveReminderLookupRequest.maxRecadoIDs else {
+            return try Self.errorResponse(
+                code: .validation,
+                message: "A lista de recados excede o tamanho máximo permitido.",
+                status: .badRequest
+            )
+        }
+        guard !body.recadoIDs.isEmpty else {
+            return try Self.jsonResponse(ActiveReminderLookupResponse(activeRecadoIDs: []), status: .ok)
+        }
+
+        let rows = try await Recado.query(on: req.scopedDB)
+            .filter(\.$household.$id == context.householdID)
+            .filter(\.$id ~~ body.recadoIDs)
+            .filter(\.$archivedAt == nil)
+            .filter(\.$eventAt != nil)
+            .filter(\.$remindOffsetSeconds != nil)
+            .all()
+        let active = Set(try rows.map { try $0.requireID() })
+        var seen = Set<UUID>()
+        let ordered = body.recadoIDs.filter { active.contains($0) && seen.insert($0).inserted }
+        return try Self.jsonResponse(ActiveReminderLookupResponse(activeRecadoIDs: ordered), status: .ok)
+    }
+
     // MARK: Mapeamento Recado → RecadoDTO
 
     /// Preenche todos os campos consultando de verdade `recado_photos`, `recado_mentions`,
@@ -1104,7 +1149,7 @@ struct RecadoController: RouteCollection {
     // MARK: Reações (D-07, D-07b)
 
     /// Carrega as linhas de `recado_reactions` daquele recado, agrupa por `kind` na ordem de
-    /// declaração de `ReactionKind.allCases` (para a barra de reações do cliente não mudar de
+    /// declaração de `ReactionKind.knownCases` (para a barra de reações do cliente não mudar de
     /// ordem entre requisições) e resolve `myReaction` pela linha do requisitante. Usado por
     /// `setReaction`/`clearReaction` (resposta direta) e por `buildDTO` (feed) — os dois
     /// caminhos nunca podem divergir sobre a contagem.
@@ -1121,7 +1166,7 @@ struct RecadoController: RouteCollection {
         var countsByKind: [ReactionKind: Int] = [:]
         var myReactionKind: ReactionKind?
         for reaction in reactionRows {
-            guard let kind = ReactionKind(rawValue: reaction.kind) else {
+            guard let kind = ReactionKind(knownRawValue: reaction.kind) else {
                 // Só alcançável por escrita direta no banco (a decodificação HTTP sempre
                 // valida contra o enum fechado) — a linha é ignorada na agregação, nunca
                 // derruba o feed inteiro.
@@ -1134,7 +1179,7 @@ struct RecadoController: RouteCollection {
             }
         }
 
-        let reactions = ReactionKind.allCases.compactMap { kind -> ReactionCountDTO? in
+        let reactions = ReactionKind.knownCases.compactMap { kind -> ReactionCountDTO? in
             guard let count = countsByKind[kind] else { return nil }
             return ReactionCountDTO(kind: kind, count: count)
         }
@@ -1154,8 +1199,10 @@ struct RecadoController: RouteCollection {
     /// torna um recado arquivado invisível — 404 para TODO papel, inclusive admin (um 404
     /// que dependesse do papel seria, ele próprio, um oráculo de existência da linha). O
     /// padrão falso é deliberado: toda rota existente herda a invisibilidade sem ser editada
-    /// uma por uma, e só a rota de desarquivar passa `includeArchived: true`.
-    private static func loadRecadoOrNotFound(
+    /// uma por uma, e só a rota de desarquivar passa `includeArchived: true`. Interna (não
+    /// `private`) de propósito: as rotas de foto por id de `RecadoPhotoController` usam esta
+    /// mesma função, senão a invisibilidade do arquivado volta a ter duas cópias (A9).
+    static func loadRecadoOrNotFound(
         _ recadoID: UUID,
         on db: any Database,
         includeArchived: Bool = false
@@ -1193,13 +1240,19 @@ struct RecadoController: RouteCollection {
     // MARK: Menções (plano 02-02, D-05/D-06)
 
     /// Deduplica preservando a ordem de chegada e valida cada id contra `household_members`
-    /// SOB a conexão escopada — a própria RLS já limita o universo à casa do requisitante, e
-    /// comparar a contagem de ids encontrados com a de ids pedidos é o que transforma
+    /// SOB a conexão escopada e com filtro explícito por `householdID` — a casa do
+    /// requisitante é garantida pelos dois juntos, não pela RLS sozinha (ver o parágrafo
+    /// abaixo). Comparar a contagem de ids encontrados com a de ids pedidos é o que transforma
     /// "invisível" em "recusado" em vez de "silenciosamente ignorado" (T-02-09). Lança
     /// `MentionValidationError` sem revelar qual id falhou nem se o usuário existe em outra
     /// casa — isso seria um oráculo de existência de conta.
+    ///
+    /// Filtro explícito de casa além da RLS — a policy de `household_members` também mostra
+    /// as linhas do próprio requisitante em qualquer casa, e a validação de menção não pode
+    /// depender disso (A11, lista do A17).
     private static func resolveHouseholdMemberUserIDs(
         _ requested: [UUID],
+        householdID: UUID,
         on database: any Database
     ) async throws -> [UUID] {
         var seen = Set<UUID>()
@@ -1212,6 +1265,7 @@ struct RecadoController: RouteCollection {
         }
 
         let foundUserIDs = try await HouseholdMember.query(on: database)
+            .filter(\.$household.$id == householdID)
             .filter(\.$user.$id ~~ deduplicated)
             .all()
             .map(\.$user.id)
@@ -1234,17 +1288,14 @@ struct RecadoController: RouteCollection {
         recipients: [UUID],
         authorID: UUID,
         authorName: String,
-        text: String?,
-        hasPhotos: Bool,
         isComment: Bool
     ) async throws {
         let notifiableRecipients = recipients.filter { $0 != authorID }
         guard !notifiableRecipients.isEmpty else { return }
 
-        let preview = MuralPushCopy.preview(fromText: text, hasPhotos: hasPhotos)
         let body = isComment
-            ? MuralPushCopy.commentMentionBody(author: authorName, preview: preview)
-            : MuralPushCopy.recadoMentionBody(author: authorName, preview: preview)
+            ? MuralPushCopy.commentMentionBody(author: authorName)
+            : MuralPushCopy.recadoMentionBody(author: authorName)
 
         // Ainda dentro da transação escopada da request — a RLS de device_tokens está ativa
         // e vê os tokens da casa.

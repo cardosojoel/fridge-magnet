@@ -134,6 +134,7 @@ final class JoinByCodeViewModelTests: XCTestCase {
             XCTAssertEqual(sut.errorMessage, FMCopy.onboardingInvalidCodeError)
             XCTAssertNil(sut.joinedHousehold)
             XCTAssertFalse(sut.isSubmitting)
+            XCTAssertFalse(sut.needsSessionRefresh)
         }
     }
 
@@ -146,5 +147,18 @@ final class JoinByCodeViewModelTests: XCTestCase {
         XCTAssertEqual(sut.code, "ABC234", "o código digitado nunca é perdido numa falha")
         XCTAssertEqual(sut.errorMessage, "Esta casa já atingiu o limite de 10 membros.")
         XCTAssertEqual(sut.submitError, .householdFull)
+    }
+
+    func testAlreadyMemberShowsMessageAndAsksForSessionRefresh() async {
+        let sut = makeSUT(outcome: .apiError(.alreadyMember, status: 409))
+        sut.code = "ABC234"
+
+        await sut.submit()
+
+        XCTAssertEqual(sut.submitError, .alreadyMember)
+        XCTAssertEqual(sut.errorMessage, FMCopy.onboardingAlreadyMemberError)
+        XCTAssertTrue(sut.needsSessionRefresh, "o servidor diz que já há casa: a tela pede para reconfirmar a sessão")
+        XCTAssertEqual(sut.code, "ABC234")
+        XCTAssertNil(sut.joinedHousehold)
     }
 }

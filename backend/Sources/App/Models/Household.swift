@@ -27,9 +27,10 @@ final class Household: Model, @unchecked Sendable {
 }
 
 /// Vínculo entre um `User` e uma `Household`, com o papel (`role`) desse membro nela
-/// (IDENT-06). `unique(household_id, user_id)` no schema garante que um usuário pertence a,
-/// no máximo, uma linha por casa — e, combinado com o 409 do `HouseholdController` em
-/// `POST /api/v1/households`, a uma única casa no total nesta fatia.
+/// (IDENT-06). Uma pessoa pertence a no máximo uma casa no total: quem garante é o índice
+/// único `household_members_one_household_per_user` em `user_id` (`AddOneHouseholdPerUser`,
+/// A5), não o 409 de `HouseholdController.create`, que roda antes de qualquer trava.
+/// `unique(household_id, user_id)` do schema original só impedia a mesma casa duas vezes.
 final class HouseholdMember: Model, @unchecked Sendable {
     static let schema = "household_members"
 

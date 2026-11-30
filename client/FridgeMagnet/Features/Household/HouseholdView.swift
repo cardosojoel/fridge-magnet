@@ -21,11 +21,15 @@ import SwiftUI
 /// (`.listRowSeparator`/`.listRowBackground`), para manter a estrutura estabelecida pelos
 /// planos 01-07/01-09. Na raiz, a barra superior é a `MDTopAppBar` (a barra do sistema fica
 /// escondida só aqui, no iOS).
+///
+/// Sair da conta (achado A2): linha neutra logo depois de Sair da casa, com o mesmo diálogo da
+/// tela sem casa (`signOutConfirmation`); `SessionStore.signOut` encerra a sessão neste
+/// aparelho de qualquer jeito, e o servidor só revoga a sessão e para de mandar avisos para ele.
 struct HouseholdView: View {
     @Environment(SessionStore.self) private var sessionStore
     @State private var viewModel = HouseholdViewModel()
     @State private var isInviteSheetPresented = false
-    @State private var isLeaveConfirmationPresented = false
+    @State private var isSignOutConfirmationPresented = false
     @State private var memberPendingRemoval: MemberDTO?
     @State private var isEditNamePresented = false
     @State private var editNameDraft = ""
@@ -37,6 +41,12 @@ struct HouseholdView: View {
     /// Contador que o `InHouseholdView` incrementa a cada toque na aba da Casa que já estava
     /// selecionada; cada mudança esvazia `path` (volta à raiz).
     private let reselectCount: Int
+
+    /// O diálogo de saída pergunta se a casa deve ser apagada (a pessoa é a única nela).
+    private var isDeletingHousehold: Bool {
+        if case .deleteHousehold = viewModel.pendingLeaveConfirmation { return true }
+        return false
+    }
 
     /// Título da barra superior da raiz da Casa: o mesmo rótulo da aba.
     static let topBarTitle: String = FMCopy.householdTabLabel
@@ -78,11 +88,23 @@ struct HouseholdView: View {
             // "Sair da casa" (01-UI-SPEC.md): linha destrutiva no rodapé, visível para
             // qualquer papel — não depende de `myRole`.
             Button(role: .destructive) {
-                isLeaveConfirmationPresented = true
+                viewModel.requestLeave()
             } label: {
                 Text(FMCopy.householdLeaveRowLabel)
                     .mdTypography(.labelLarge)
                     .foregroundStyle(.md(.error))
+            }
+            .plainRow()
+
+            // "Sair da conta" (achado A2): linha neutra, para qualquer papel, logo depois de
+            // "Sair da casa". Sem `role: .destructive` — não é apagar nada, é encerrar a
+            // sessão neste aparelho.
+            Button {
+                isSignOutConfirmationPresented = true
+            } label: {
+                Text(FMCopy.sessionSignOutLabel)
+                    .mdTypography(.labelLarge)
+                    .foregroundStyle(.md(.primary))
             }
             .plainRow()
             }
@@ -110,16 +132,34 @@ struct HouseholdView: View {
             InviteSheet()
         }
         .confirmationDialog(
-            FMCopy.householdLeaveRowLabel,
-            isPresented: $isLeaveConfirmationPresented,
+            isDeletingHousehold ? FMCopy.householdDeleteConfirmTitle : FMCopy.householdLeaveRowLabel,
+            isPresented: Binding(
+                get: { viewModel.pendingLeaveConfirmation != nil },
+                set: { isPresented in
+                    if !isPresented { viewModel.cancelLeave() }
+                }
+            ),
             titleVisibility: .visible
         ) {
-            Button(FMCopy.householdLeaveConfirmButton, role: .destructive) {
-                Task { await viewModel.leaveHousehold() }
+            // A escolha é capturada ao montar o diálogo, no mesmo molde do de remover membro:
+            // fechar o diálogo chama `cancelLeave()` e zera o estado antes de a ação rodar, e o
+            // botão confirma exatamente o que a pessoa leu (incluindo o id da casa a apagar).
+            if let pending = viewModel.pendingLeaveConfirmation {
+                Button(
+                    isDeletingHousehold ? FMCopy.householdDeleteConfirmButton : FMCopy.householdLeaveConfirmButton,
+                    role: .destructive
+                ) {
+                    Task { await viewModel.confirmLeave(pending) }
+                }
+                Button(FMCopy.cancelButtonLabel, role: .cancel) {
+                    viewModel.cancelLeave()
+                }
             }
-            Button(FMCopy.cancelButtonLabel, role: .cancel) {}
         } message: {
-            Text(FMCopy.householdLeaveConfirmMessage)
+            Text(isDeletingHousehold ? FMCopy.householdDeleteConfirmMessage : FMCopy.householdLeaveConfirmMessage)
+        }
+        .signOutConfirmation(isPresented: $isSignOutConfirmationPresented) {
+            Task { await sessionStore.signOut() }
         }
         .confirmationDialog(
             FMCopy.householdRemoveActionLabel,
@@ -331,7 +371,7 @@ struct HouseholdView: View {
     }
 }
 
-private extension MemberRole {
+extension MemberRole {
     /// Ponte para o SF Symbol/rótulo de `FMRoleBadge` (plano 01-03) — `MemberRole` (contrato
     /// de rede) e `FMHouseholdRole` (só apresentação) são tipos deliberadamente separados;
     /// esta é a única tradução entre os dois.
@@ -340,6 +380,9 @@ private extension MemberRole {
         case .admin: .admin
         case .adulto: .adult
         case .crianca: .child
+        // Papel que esta versão não conhece aparece como "Membro"; a permissão é decidida
+        // no servidor.
+        case .unknown: .member
         }
     }
 }

@@ -71,18 +71,31 @@ enum TestSupport {
         return value
     }
 
+    /// Porta do Postgres local de teste. O padrão é 5432 (o de `scripts/dev-db.sh`); quando essa
+    /// porta está ocupada por outro serviço, `FRIDGEMAGNET_TEST_DB_PORT` aponta os testes para um
+    /// Postgres em outra porta, sem mexer no que já está rodando na máquina.
+    static var dbPort: Int {
+        guard let raw = ProcessInfo.processInfo.environment["FRIDGEMAGNET_TEST_DB_PORT"], !raw.isEmpty else {
+            return 5432
+        }
+        guard let port = Int(raw), (1...65535).contains(port) else {
+            fatalError("FRIDGEMAGNET_TEST_DB_PORT inválida: use um número de porta entre 1 e 65535")
+        }
+        return port
+    }
+
     /// Sobe uma `Application` de teste completa: registra o `Client` falso de JWKS, roda
     /// `configure(_:)` (bancos, migrations, chave JWT efêmera, provedores, rotas) e limpa
     /// as tabelas de identidade para isolar este teste dos anteriores.
     static func makeApp() async throws -> Application {
         setenv(
             "DATABASE_URL",
-            "postgres://fridgemagnet_app:\(dbPassword("FRIDGEMAGNET_APP_PASSWORD"))@127.0.0.1:5432/fridgemagnet_test?sslmode=disable",
+            "postgres://fridgemagnet_app:\(dbPassword("FRIDGEMAGNET_APP_PASSWORD"))@127.0.0.1:\(dbPort)/fridgemagnet_test?sslmode=disable",
             1
         )
         setenv(
             "DATABASE_OWNER_URL",
-            "postgres://fridgemagnet_owner:\(dbPassword("FRIDGEMAGNET_OWNER_PASSWORD"))@127.0.0.1:5432/fridgemagnet_test?sslmode=disable",
+            "postgres://fridgemagnet_owner:\(dbPassword("FRIDGEMAGNET_OWNER_PASSWORD"))@127.0.0.1:\(dbPort)/fridgemagnet_test?sslmode=disable",
             1
         )
         setenv("APPLE_AUDIENCE", testAppleAudience, 1)
@@ -244,7 +257,7 @@ enum TestSupport {
         _ body: @escaping @Sendable (any SQLDatabase) async throws -> T
     ) async throws -> T {
         let appPassword = dbPassword("FRIDGEMAGNET_APP_PASSWORD")
-        let dsn = "postgres://fridgemagnet_app:\(appPassword)@127.0.0.1:5432/fridgemagnet_test?sslmode=disable"
+        let dsn = "postgres://fridgemagnet_app:\(appPassword)@127.0.0.1:\(dbPort)/fridgemagnet_test?sslmode=disable"
         app.databases.use(try .postgres(url: dsn), as: .appRoleTestConnection)
 
         return try await app.db(.appRoleTestConnection).transaction { transactionDB in
@@ -261,6 +274,71 @@ enum TestSupport {
             }
             return try await body(sql)
         }
+    }
+
+    /// Segura a trava da linha da casa (o mesmo `SELECT ... FOR UPDATE` de
+    /// `lockHouseholdRow`) numa transação própria, pela conexão do papel de runtime com o
+    /// contexto da casa, dispara `blockedRequest` e espera em `pg_locks` até ele ficar parado
+    /// atrás desta transação. Ainda com a trava, roda `beforeReleasing` na mesma transação e
+    /// confirma; só então devolve o resultado do pedido. É o que fixa, sem depender de sorte,
+    /// a ordem "o pedido passou pela primeira leitura, a mudança foi confirmada enquanto ele
+    /// esperava a trava, e ele continuou depois".
+    static func whileHoldingHouseholdLock<R: Sendable>(
+        app: Application,
+        householdID: UUID,
+        blockedRequest: @escaping @Sendable () async throws -> R,
+        beforeReleasing: @escaping @Sendable (any SQLDatabase) async throws -> Void
+    ) async throws -> R {
+        try await whileBlockingRequest(
+            app: app,
+            householdID: householdID,
+            hold: { sql in
+                let locked = try await sql.raw("""
+                    SELECT id FROM households WHERE id = \(bind: householdID) FOR UPDATE
+                    """).first()
+                XCTAssertNotNil(locked, "a transação do teste precisa segurar a trava da casa")
+            },
+            blockedRequest: blockedRequest,
+            beforeReleasing: beforeReleasing
+        )
+    }
+
+    /// O mesmo molde de `whileHoldingHouseholdLock`, com o que a transação do teste segura
+    /// escolhido por quem chama: `hold` roda primeiro (por exemplo, um INSERT ainda não
+    /// confirmado que o pedido vai encontrar no índice único), depois o pedido é disparado e
+    /// o teste espera ele ficar parado atrás desta transação antes de `beforeReleasing` e do
+    /// COMMIT.
+    static func whileBlockingRequest<R: Sendable>(
+        app: Application,
+        householdID: UUID,
+        hold: @escaping @Sendable (any SQLDatabase) async throws -> Void,
+        blockedRequest: @escaping @Sendable () async throws -> R,
+        beforeReleasing: @escaping @Sendable (any SQLDatabase) async throws -> Void = { _ in }
+    ) async throws -> R {
+        let pending = try await withAppRoleConnection(app: app, householdID: householdID) { sql in
+            try await hold(sql)
+
+            let request = Task { try await blockedRequest() }
+            var waiting = false
+            for _ in 0..<1_000 {
+                let row = try await sql.raw("""
+                    SELECT EXISTS (
+                        SELECT 1 FROM pg_catalog.pg_locks l
+                        WHERE NOT l.granted
+                          AND pg_catalog.pg_backend_pid() = ANY (pg_catalog.pg_blocking_pids(l.pid))
+                    ) AS waiting
+                    """).first()
+                if try row?.decode(column: "waiting", as: Bool.self) == true {
+                    waiting = true
+                    break
+                }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            XCTAssertTrue(waiting, "o pedido precisa ficar parado atrás da transação do teste antes da mudança")
+            try await beforeReleasing(sql)
+            return request
+        }
+        return try await pending.value
     }
 
     /// JWK público correspondente a `appleSigningKey`, no formato servido por

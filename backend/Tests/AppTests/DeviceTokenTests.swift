@@ -3,6 +3,7 @@ import Fluent
 import FluentSQL
 import Foundation
 import FridgeMagnetShared
+import PostgresNIO
 import XCTVapor
 
 /// Cobre os oito casos de `<behavior>` da Task 2 do plano 01-11 (registro de device token
@@ -133,6 +134,105 @@ final class DeviceTokenTests: XCTestCase {
                 "SELECT * FROM device_tokens WHERE apns_token = \(bind: apnsToken)"
             ).all().count
         }
+    }
+
+    private static func loginWithApple(app: Application) async throws -> SessionResponse {
+        let identityToken = try await TestSupport.makeAppleIdentityToken(subject: UUID().uuidString)
+        var captured: SessionResponse?
+        try await app.testable().test(
+            .POST, "/api/v1/auth/session",
+            beforeRequest: { (req: inout XCTHTTPRequest) async throws in
+                try req.content.encode(SessionRequest(provider: .apple, identityToken: identityToken), as: .json)
+            },
+            afterResponse: { (res: XCTHTTPResponse) async throws in
+                XCTAssertEqual(res.status, .ok)
+                captured = try res.content.decode(SessionResponse.self)
+            }
+        )
+        return try XCTUnwrap(captured)
+    }
+
+    private static func postLogout(app: Application, refreshToken: String, apnsToken: String?) async throws -> HTTPStatus {
+        var capturedStatus: HTTPStatus = .internalServerError
+        try await app.testable().test(
+            .POST, "/api/v1/auth/logout",
+            beforeRequest: { (req: inout XCTHTTPRequest) async throws in
+                try req.content.encode(LogoutRequest(refreshToken: refreshToken, apnsToken: apnsToken), as: .json)
+            },
+            afterResponse: { (res: XCTHTTPResponse) async throws in
+                capturedStatus = res.status
+            }
+        )
+        return capturedStatus
+    }
+
+    private static func postRefresh(app: Application, refreshToken: String) async throws -> (status: HTTPStatus, session: SessionResponse?) {
+        var capturedStatus: HTTPStatus = .internalServerError
+        var captured: SessionResponse?
+        try await app.testable().test(
+            .POST, "/api/v1/auth/refresh",
+            beforeRequest: { (req: inout XCTHTTPRequest) async throws in
+                try req.content.encode(RefreshRequest(refreshToken: refreshToken), as: .json)
+            },
+            afterResponse: { (res: XCTHTTPResponse) async throws in
+                capturedStatus = res.status
+                if res.status == .ok {
+                    captured = try res.content.decode(SessionResponse.self)
+                }
+            }
+        )
+        return (capturedStatus, captured)
+    }
+
+    private static func fetchMembers(app: Application, bearer: String) async throws -> [MemberDTO] {
+        var captured: [MemberDTO]?
+        try await app.testable().test(
+            .GET, "/api/v1/households/current/members",
+            beforeRequest: { (req: inout XCTHTTPRequest) async throws in
+                req.headers.bearerAuthorization = BearerAuthorization(token: bearer)
+            },
+            afterResponse: { (res: XCTHTTPResponse) async throws in
+                XCTAssertEqual(res.status, .ok)
+                captured = try res.content.decode([MemberDTO].self)
+            }
+        )
+        return try XCTUnwrap(captured)
+    }
+
+    private static func deleteRequest(app: Application, bearer: String, path: String) async throws -> HTTPStatus {
+        var capturedStatus: HTTPStatus = .internalServerError
+        try await app.testable().test(
+            .DELETE, path,
+            beforeRequest: { (req: inout XCTHTTPRequest) async throws in
+                req.headers.bearerAuthorization = BearerAuthorization(token: bearer)
+            },
+            afterResponse: { (res: XCTHTTPResponse) async throws in
+                capturedStatus = res.status
+            }
+        )
+        return capturedStatus
+    }
+
+    private static func postMentionRecado(
+        app: Application,
+        bearer: String,
+        mentionedUserIDs: [UUID]
+    ) async throws -> HTTPStatus {
+        var capturedStatus: HTTPStatus = .internalServerError
+        try await app.testable().test(
+            .POST, "/api/v1/recados",
+            beforeRequest: { (req: inout XCTHTTPRequest) async throws in
+                req.headers.bearerAuthorization = BearerAuthorization(token: bearer)
+                try req.content.encode(
+                    CreateRecadoRequest(text: "Reunião da escola amanhã", mentionedUserIDs: mentionedUserIDs),
+                    as: .json
+                )
+            },
+            afterResponse: { (res: XCTHTTPResponse) async throws in
+                capturedStatus = res.status
+            }
+        )
+        return capturedStatus
     }
 
     // MARK: POST /api/v1/devices — registro escopado no servidor (IDENT-05, IDENT-06)
@@ -418,6 +518,514 @@ final class DeviceTokenTests: XCTestCase {
             )
             let row = try XCTUnwrap(fetchedRow)
             XCTAssertEqual(row.environment, "sandbox", "a linha precisa ficar com o ambiente corrigido gravado")
+        }
+    }
+
+    // MARK: C1 — transferência do aparelho entre contas (migração AddDeviceTokenClaim)
+
+    private static func claimViaSQL(
+        app: Application,
+        householdID: UUID?,
+        userID: UUID?,
+        token: String
+    ) async throws -> String {
+        try await TestSupport.withAppRoleConnection(app: app, householdID: householdID, userID: userID) { sql in
+            let row = try await sql.raw(
+                "SELECT claim_device_token(\(bind: token), 'ios', 'sandbox') AS outcome"
+            ).first()
+            return try XCTUnwrap(row).decode(column: "outcome", as: String.self)
+        }
+    }
+
+    func testClaimFunctionMovesDeviceOfAnotherHouseholdToRequester() async throws {
+        try await TestSupport.withApp { app in
+            let ana = try await Self.makeUserAndToken(app: app, displayName: "Ana")
+            let householdA = try await Self.postHousehold(app: app, bearer: ana.token, name: "Casa A")
+            let bruno = try await Self.makeUserAndToken(app: app, displayName: "Bruno")
+            let householdB = try await Self.postHousehold(app: app, bearer: bruno.token, name: "Casa B")
+            let token = "device-token-claim-sql"
+            let registered = try await Self.postDevice(
+                app: app, bearer: ana.token,
+                body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+            )
+            XCTAssertEqual(registered.status, .created)
+
+            let outcome = try await Self.claimViaSQL(app: app, householdID: householdB.id, userID: bruno.id, token: token)
+            XCTAssertEqual(outcome, "updated")
+
+            let fetched = try await Self.fetchDeviceTokenRow(app: app, householdID: householdB.id, apnsToken: token)
+            let row = try XCTUnwrap(fetched, "a linha passa para a casa B")
+            XCTAssertEqual(row.userID, bruno.id)
+            XCTAssertEqual(row.householdID, householdB.id)
+            let underA = try await Self.countDeviceTokenRows(
+                app: app, householdID: householdA.id, userID: ana.id, apnsToken: token
+            )
+            XCTAssertEqual(underA, 0, "a casa A e a Ana não enxergam mais o aparelho")
+
+            let fresh = try await Self.claimViaSQL(
+                app: app, householdID: householdB.id, userID: bruno.id, token: "device-token-claim-new"
+            )
+            XCTAssertEqual(fresh, "created")
+        }
+    }
+
+    func testClaimFunctionWithoutHouseholdReleasesDevice() async throws {
+        try await TestSupport.withApp { app in
+            let ana = try await Self.makeUserAndToken(app: app, displayName: "Ana")
+            let householdA = try await Self.postHousehold(app: app, bearer: ana.token, name: "Casa A")
+            let carla = try await Self.makeUserAndToken(app: app, displayName: "Carla")
+            let token = "device-token-release-sql"
+            _ = try await Self.postDevice(
+                app: app, bearer: ana.token,
+                body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+            )
+
+            let outcome = try await Self.claimViaSQL(app: app, householdID: nil, userID: carla.id, token: token)
+            XCTAssertEqual(outcome, "released")
+
+            let underA = try await Self.countDeviceTokenRows(
+                app: app, householdID: householdA.id, userID: ana.id, apnsToken: token
+            )
+            XCTAssertEqual(underA, 0, "conta sem casa no aparelho apaga a linha da conta anterior")
+        }
+    }
+
+    func testClaimFunctionRefusesHouseholdTheRequesterIsNotIn() async throws {
+        try await TestSupport.withApp { app in
+            let ana = try await Self.makeUserAndToken(app: app, displayName: "Ana")
+            let householdA = try await Self.postHousehold(app: app, bearer: ana.token, name: "Casa A")
+            let bruno = try await Self.makeUserAndToken(app: app, displayName: "Bruno")
+            _ = try await Self.postHousehold(app: app, bearer: bruno.token, name: "Casa B")
+            let token = "device-token-wrong-household"
+            _ = try await Self.postDevice(
+                app: app, bearer: ana.token,
+                body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+            )
+
+            do {
+                _ = try await Self.claimViaSQL(app: app, householdID: householdA.id, userID: bruno.id, token: token)
+                XCTFail("contexto com casa de que o Bruno não é membro precisa ser recusado")
+            } catch let error as PSQLError {
+                // Só a recusa por filiação conta: antes da migração o erro é 42883 (função
+                // inexistente) e este teste precisa falhar.
+                XCTAssertEqual(error.serverInfo?[.sqlState], "42501", "a recusa é por filiação, não outro erro")
+            } catch {
+                XCTFail("erro inesperado, não veio do Postgres: \(String(reflecting: error))")
+            }
+
+            let underA = try await Self.countDeviceTokenRows(
+                app: app, householdID: householdA.id, userID: ana.id, apnsToken: token
+            )
+            XCTAssertEqual(underA, 1, "a recusa não mexe na linha da Ana")
+        }
+    }
+
+    /// Chama a função e exige que o Postgres a recuse com o `sqlState` dado — antes da
+    /// migração o erro seria 42883 (função inexistente), e o teste falharia.
+    private static func assertClaimRefused(
+        app: Application,
+        householdID: UUID?,
+        userID: UUID?,
+        token: String,
+        sqlState: String,
+        _ message: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws {
+        do {
+            _ = try await claimViaSQL(app: app, householdID: householdID, userID: userID, token: token)
+            XCTFail(message, file: file, line: line)
+        } catch let error as PSQLError {
+            XCTAssertEqual(error.serverInfo?[.sqlState], sqlState, message, file: file, line: line)
+        } catch {
+            XCTFail("erro inesperado, não veio do Postgres: \(String(reflecting: error))", file: file, line: line)
+        }
+    }
+
+    func testClaimFunctionRefusesContextWithoutUser() async throws {
+        try await TestSupport.withApp { app in
+            let ana = try await Self.makeUserAndToken(app: app, displayName: "Ana")
+            let householdA = try await Self.postHousehold(app: app, bearer: ana.token, name: "Casa A")
+            let token = "device-token-no-user-context"
+            _ = try await Self.postDevice(
+                app: app, bearer: ana.token,
+                body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+            )
+
+            // Sem usuário e sem casa no contexto: sem a recusa, a função cairia no ramo
+            // "sem casa" e apagaria o aparelho da Ana.
+            try await Self.assertClaimRefused(
+                app: app, householdID: nil, userID: nil, token: token, sqlState: "42501",
+                "sem usuário no contexto a transferência é recusada"
+            )
+
+            let underA = try await Self.countDeviceTokenRows(
+                app: app, householdID: householdA.id, userID: ana.id, apnsToken: token
+            )
+            XCTAssertEqual(underA, 1, "a recusa não mexe na linha da Ana")
+        }
+    }
+
+    func testClaimFunctionRefusesEmptyToken() async throws {
+        try await TestSupport.withApp { app in
+            let bruno = try await Self.makeUserAndToken(app: app, displayName: "Bruno")
+            let householdB = try await Self.postHousehold(app: app, bearer: bruno.token, name: "Casa B")
+
+            try await Self.assertClaimRefused(
+                app: app, householdID: householdB.id, userID: bruno.id, token: "", sqlState: "22023",
+                "token vazio é recusado pela própria função"
+            )
+
+            let rows = try await Self.countDeviceTokenRows(
+                app: app, householdID: householdB.id, userID: bruno.id, apnsToken: ""
+            )
+            XCTAssertEqual(rows, 0, "nenhuma linha com token vazio é gravada")
+        }
+    }
+
+    func testClaimPolicyGivesRuntimeRoleNothing() async throws {
+        try await TestSupport.withApp { app in
+            let ana = try await Self.makeUserAndToken(app: app, displayName: "Ana")
+            _ = try await Self.postHousehold(app: app, bearer: ana.token, name: "Casa A")
+            let token = "device-token-policy-probe"
+            _ = try await Self.postDevice(
+                app: app, bearer: ana.token,
+                body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+            )
+
+            let visible = try await TestSupport.withAppRoleConnection(app: app) { sql in
+                try await sql.raw("SELECT set_config('app.device_claim_token', \(bind: token), true)").run()
+                return try await sql.raw(
+                    "SELECT * FROM device_tokens WHERE apns_token = \(bind: token)"
+                ).all().count
+            }
+            XCTAssertEqual(visible, 0, "ligar o ajuste direto no papel de runtime não abre a linha de ninguém")
+        }
+    }
+
+    func testClaimFunctionIsClosedToPublicAndLeavesNoSetting() async throws {
+        try await TestSupport.withApp { app in
+            let bruno = try await Self.makeUserAndToken(app: app, displayName: "Bruno")
+            let householdB = try await Self.postHousehold(app: app, bearer: bruno.token, name: "Casa B")
+
+            let privileges = try await TestSupport.withAppRoleConnection(app: app) { sql in
+                let row = try await sql.raw("""
+                    SELECT
+                        has_function_privilege('public', 'claim_device_token(text, text, text)', 'EXECUTE') AS public_can,
+                        has_function_privilege('fridgemagnet_app', 'claim_device_token(text, text, text)', 'EXECUTE') AS app_can
+                    """).first()
+                let unwrapped = try XCTUnwrap(row)
+                return (
+                    try unwrapped.decode(column: "public_can", as: Bool.self),
+                    try unwrapped.decode(column: "app_can", as: Bool.self)
+                )
+            }
+            XCTAssertFalse(privileges.0, "a função não fica executável por qualquer papel")
+            XCTAssertTrue(privileges.1)
+
+            let leftover = try await TestSupport.withAppRoleConnection(
+                app: app, householdID: householdB.id, userID: bruno.id
+            ) { sql in
+                try await sql.raw("SELECT claim_device_token('device-token-leftover', 'ios', 'sandbox')").run()
+                let row = try await sql.raw(
+                    "SELECT current_setting('app.device_claim_token', true) AS leftover"
+                ).first()
+                return try row?.decode(column: "leftover", as: String?.self) ?? nil
+            }
+            XCTAssertEqual(leftover ?? "", "", "o ajuste da transferência não sobra ligado na transação")
+        }
+    }
+
+    func testDeviceReusedByAccountOfAnotherHouseholdStopsReceivingOldHouseholdMentions() async throws {
+        try await TestSupport.withApp { app in
+            let fakeClient = FakePushClient()
+            app.pushService = PushService(client: fakeClient)
+
+            let (householdA, membersA) = try await TestSupport.makeHouseholdWithMembers(app: app, count: 2)
+            let mentioner = membersA[0]
+            let ana = membersA[1]
+            let bruno = try await Self.makeUserAndToken(app: app, displayName: "Bruno")
+            let householdB = try await Self.postHousehold(app: app, bearer: bruno.token, name: "Casa B")
+            let token = "device-token-shared-ipad"
+
+            let anaRegister = try await Self.postDevice(
+                app: app, bearer: ana.token,
+                body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+            )
+            XCTAssertEqual(anaRegister.status, .created)
+
+            // Controle: antes da troca, a menção à Ana chega no aparelho.
+            let firstMention = try await Self.postMentionRecado(app: app, bearer: mentioner.token, mentionedUserIDs: [ana.userID])
+            XCTAssertEqual(firstMention, .created)
+            let sentBeforeAll = await fakeClient.sentNotifications
+            XCTAssertEqual(sentBeforeAll.filter { $0.token == token }.count, 1)
+
+            let brunoRegister = try await Self.postDevice(
+                app: app, bearer: bruno.token,
+                body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+            )
+            XCTAssertEqual(brunoRegister.status, .ok, "o aparelho passa para o Bruno, sem 409")
+
+            let fetched = try await Self.fetchDeviceTokenRow(app: app, householdID: householdB.id, apnsToken: token)
+            let row = try XCTUnwrap(fetched)
+            XCTAssertEqual(row.userID, bruno.id)
+            XCTAssertEqual(row.householdID, householdB.id)
+            let underA = try await Self.countDeviceTokenRows(app: app, householdID: householdA.id, apnsToken: token)
+            XCTAssertEqual(underA, 0)
+
+            let secondMention = try await Self.postMentionRecado(app: app, bearer: mentioner.token, mentionedUserIDs: [ana.userID])
+            XCTAssertEqual(secondMention, .created)
+            let sentAfterAll = await fakeClient.sentNotifications
+            XCTAssertEqual(
+                sentAfterAll.filter { $0.token == token }.count, 1,
+                "a menção à Ana não chega mais no aparelho que agora é do Bruno"
+            )
+        }
+    }
+
+    func testAccountWithoutHouseholdRegisteringKnownDeviceReleasesIt() async throws {
+        try await TestSupport.withApp { app in
+            let ana = try await Self.makeUserAndToken(app: app, displayName: "Ana")
+            let householdA = try await Self.postHousehold(app: app, bearer: ana.token, name: "Casa A")
+            let carla = try await Self.makeUserAndToken(app: app, displayName: "Carla")
+            let token = "device-token-no-household"
+            _ = try await Self.postDevice(
+                app: app, bearer: ana.token,
+                body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+            )
+
+            let carlaRegister = try await Self.postDevice(
+                app: app, bearer: carla.token,
+                body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+            )
+            XCTAssertEqual(carlaRegister.status, .forbidden)
+            XCTAssertEqual(carlaRegister.error?.code, .forbidden)
+
+            let underA = try await Self.countDeviceTokenRows(
+                app: app, householdID: householdA.id, userID: ana.id, apnsToken: token
+            )
+            XCTAssertEqual(underA, 0, "a conta anterior perde o aparelho mesmo quando a atual não tem casa")
+        }
+    }
+
+    // MARK: A1 — saída e remoção desligam o aparelho
+
+    func testRemovingMemberDeletesTheirDevicesInThatHousehold() async throws {
+        try await TestSupport.withApp { app in
+            let (household, members) = try await TestSupport.makeHouseholdWithMembers(app: app, count: 2)
+            let admin = members[0]
+            let maria = members[1]
+            let token = "device-token-removed-member"
+            let registered = try await Self.postDevice(
+                app: app, bearer: maria.token,
+                body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+            )
+            XCTAssertEqual(registered.status, .created)
+
+            let list = try await Self.fetchMembers(app: app, bearer: admin.token)
+            let mariaMembership = try XCTUnwrap(list.first { $0.userID == maria.userID })
+            let status = try await Self.deleteRequest(
+                app: app, bearer: admin.token,
+                path: "/api/v1/households/current/members/\(mariaMembership.id.uuidString)"
+            )
+            XCTAssertEqual(status, .noContent)
+
+            let underHousehold = try await Self.countDeviceTokenRows(app: app, householdID: household.id, apnsToken: token)
+            XCTAssertEqual(underHousehold, 0, "a casa não guarda o aparelho de quem foi removido")
+            let underMaria = try await Self.countDeviceTokenRows(
+                app: app, householdID: nil, userID: maria.userID, apnsToken: token
+            )
+            XCTAssertEqual(underMaria, 0, "a linha foi apagada, não só escondida")
+        }
+    }
+
+    func testRemovingMemberKeepsOtherMembersDevices() async throws {
+        try await TestSupport.withApp { app in
+            let (household, members) = try await TestSupport.makeHouseholdWithMembers(app: app, count: 2)
+            let admin = members[0]
+            let maria = members[1]
+            let adminToken = "device-token-admin-stays"
+            _ = try await Self.postDevice(
+                app: app, bearer: admin.token,
+                body: DeviceRegistrationRequest(apnsToken: adminToken, platform: .ios, environment: .sandbox)
+            )
+
+            let list = try await Self.fetchMembers(app: app, bearer: admin.token)
+            let mariaMembership = try XCTUnwrap(list.first { $0.userID == maria.userID })
+            _ = try await Self.deleteRequest(
+                app: app, bearer: admin.token,
+                path: "/api/v1/households/current/members/\(mariaMembership.id.uuidString)"
+            )
+
+            let adminRows = try await Self.countDeviceTokenRows(app: app, householdID: household.id, apnsToken: adminToken)
+            XCTAssertEqual(adminRows, 1)
+        }
+    }
+
+    func testLeavingHouseholdDeletesOwnDevicesInThatHousehold() async throws {
+        try await TestSupport.withApp { app in
+            let (household, members) = try await TestSupport.makeHouseholdWithMembers(app: app, count: 2)
+            let maria = members[1]
+            let token = "device-token-left-household"
+            _ = try await Self.postDevice(
+                app: app, bearer: maria.token,
+                body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+            )
+
+            let status = try await Self.deleteRequest(
+                app: app, bearer: maria.token, path: "/api/v1/households/current/membership"
+            )
+            XCTAssertEqual(status, .noContent)
+
+            let underHousehold = try await Self.countDeviceTokenRows(app: app, householdID: household.id, apnsToken: token)
+            XCTAssertEqual(underHousehold, 0)
+            let underMaria = try await Self.countDeviceTokenRows(
+                app: app, householdID: nil, userID: maria.userID, apnsToken: token
+            )
+            XCTAssertEqual(underMaria, 0)
+        }
+    }
+
+    // MARK: A1 — logout desliga o aparelho
+
+    func testLogoutWithDeviceTokenTurnsOffThatDeviceOnly() async throws {
+        try await TestSupport.withApp { app in
+            let session = try await Self.loginWithApple(app: app)
+            let household = try await Self.postHousehold(app: app, bearer: session.accessToken)
+            let ipad = "device-token-logout-ipad"
+            let iphone = "device-token-logout-iphone"
+            for token in [ipad, iphone] {
+                let registered = try await Self.postDevice(
+                    app: app, bearer: session.accessToken,
+                    body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+                )
+                XCTAssertEqual(registered.status, .created)
+            }
+
+            let status = try await Self.postLogout(app: app, refreshToken: session.refreshToken, apnsToken: ipad)
+            XCTAssertEqual(status, .noContent)
+
+            let ipadRows = try await Self.countDeviceTokenRows(app: app, householdID: household.id, apnsToken: ipad)
+            XCTAssertEqual(ipadRows, 0, "o aparelho que saiu da conta para de receber avisos")
+            let iphoneRows = try await Self.countDeviceTokenRows(app: app, householdID: household.id, apnsToken: iphone)
+            XCTAssertEqual(iphoneRows, 1, "os outros aparelhos da pessoa continuam recebendo")
+        }
+    }
+
+    func testLogoutNeverTurnsOffAnotherUsersDevice() async throws {
+        try await TestSupport.withApp { app in
+            let session = try await Self.loginWithApple(app: app)
+            _ = try await Self.postHousehold(app: app, bearer: session.accessToken, name: "Casa X")
+            let other = try await Self.makeUserAndToken(app: app, displayName: "Outra pessoa")
+            let otherHousehold = try await Self.postHousehold(app: app, bearer: other.token, name: "Casa Y")
+            let otherToken = "device-token-someone-else"
+            _ = try await Self.postDevice(
+                app: app, bearer: other.token,
+                body: DeviceRegistrationRequest(apnsToken: otherToken, platform: .ios, environment: .sandbox)
+            )
+
+            let status = try await Self.postLogout(app: app, refreshToken: session.refreshToken, apnsToken: otherToken)
+            XCTAssertEqual(status, .noContent)
+
+            let rows = try await Self.countDeviceTokenRows(app: app, householdID: otherHousehold.id, apnsToken: otherToken)
+            XCTAssertEqual(rows, 1, "o logout de uma conta nunca desliga o aparelho de outra")
+        }
+    }
+
+    func testLogoutWithAlreadyRevokedSessionKeepsDevice() async throws {
+        try await TestSupport.withApp { app in
+            let session = try await Self.loginWithApple(app: app)
+            let household = try await Self.postHousehold(app: app, bearer: session.accessToken)
+            let token = "device-token-revoked-session"
+            _ = try await Self.postDevice(
+                app: app, bearer: session.accessToken,
+                body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+            )
+
+            let first = try await Self.postLogout(app: app, refreshToken: session.refreshToken, apnsToken: nil)
+            XCTAssertEqual(first, .noContent)
+            let second = try await Self.postLogout(app: app, refreshToken: session.refreshToken, apnsToken: token)
+            XCTAssertEqual(second, .noContent)
+
+            let rows = try await Self.countDeviceTokenRows(app: app, householdID: household.id, apnsToken: token)
+            XCTAssertEqual(rows, 1, "refresh token já revogado não é credencial para desligar aparelho")
+        }
+    }
+
+    /// A corrida do cliente com rede fraca: a renovação com R0 sai, a pessoa toca em "Sair da
+    /// conta" e o logout sai com o mesmo R0 e o token do aparelho. O servidor processa a
+    /// renovação primeiro (R0 → R1). O logout com R0 já rotacionado ainda é o fim daquela
+    /// sessão: desliga o aparelho e derruba R1, mesmo que o app feche antes de a resposta da
+    /// renovação chegar.
+    func testLogoutWithRotatedRefreshTokenTurnsOffDeviceAndEndsRenewedSession() async throws {
+        try await TestSupport.withApp { app in
+            let session = try await Self.loginWithApple(app: app)
+            let household = try await Self.postHousehold(app: app, bearer: session.accessToken)
+            let token = "device-token-logout-after-rotation"
+            _ = try await Self.postDevice(
+                app: app, bearer: session.accessToken,
+                body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+            )
+
+            let renewed = try await Self.postRefresh(app: app, refreshToken: session.refreshToken)
+            XCTAssertEqual(renewed.status, .ok)
+            let descendant = try XCTUnwrap(renewed.session).refreshToken
+
+            let status = try await Self.postLogout(app: app, refreshToken: session.refreshToken, apnsToken: token)
+            XCTAssertEqual(status, .noContent)
+
+            let rows = try await Self.countDeviceTokenRows(app: app, householdID: household.id, apnsToken: token)
+            XCTAssertEqual(rows, 0, "o aparelho de quem saiu para de receber os avisos da conta")
+            let afterLogout = try await Self.postRefresh(app: app, refreshToken: descendant)
+            XCTAssertEqual(afterLogout.status, .unauthorized, "o par emitido pela renovação também morreu")
+        }
+    }
+
+    func testLogoutWithRotatedRefreshTokenNeverTurnsOffAnotherUsersDevice() async throws {
+        try await TestSupport.withApp { app in
+            let session = try await Self.loginWithApple(app: app)
+            _ = try await Self.postHousehold(app: app, bearer: session.accessToken, name: "Casa X")
+            let other = try await Self.makeUserAndToken(app: app, displayName: "Outra pessoa")
+            let otherHousehold = try await Self.postHousehold(app: app, bearer: other.token, name: "Casa Y")
+            let otherToken = "device-token-someone-else-rotated"
+            _ = try await Self.postDevice(
+                app: app, bearer: other.token,
+                body: DeviceRegistrationRequest(apnsToken: otherToken, platform: .ios, environment: .sandbox)
+            )
+            let renewed = try await Self.postRefresh(app: app, refreshToken: session.refreshToken)
+            XCTAssertEqual(renewed.status, .ok)
+
+            let status = try await Self.postLogout(app: app, refreshToken: session.refreshToken, apnsToken: otherToken)
+            XCTAssertEqual(status, .noContent)
+
+            let rows = try await Self.countDeviceTokenRows(app: app, householdID: otherHousehold.id, apnsToken: otherToken)
+            XCTAssertEqual(rows, 1, "o logout de uma conta nunca desliga o aparelho de outra")
+        }
+    }
+
+    func testLogoutStillAnswersNoContentWhenTurningDeviceOffFails() async throws {
+        try await TestSupport.withApp { app in
+            let session = try await Self.loginWithApple(app: app)
+            _ = try await Self.postHousehold(app: app, bearer: session.accessToken)
+
+            // O Postgres não aceita o caractere nulo num texto: o apagar do aparelho falha
+            // depois de a sessão já ter sido revogada.
+            let status = try await Self.postLogout(
+                app: app, refreshToken: session.refreshToken, apnsToken: "device-token-\u{0000}-broken"
+            )
+            XCTAssertEqual(status, .noContent, "o logout responde sempre 204, mesmo se desligar o aparelho falhar")
+
+            var refreshStatus: HTTPStatus = .ok
+            try await app.testable().test(
+                .POST, "/api/v1/auth/refresh",
+                beforeRequest: { (req: inout XCTHTTPRequest) async throws in
+                    try req.content.encode(RefreshRequest(refreshToken: session.refreshToken), as: .json)
+                },
+                afterResponse: { (res: XCTHTTPResponse) async throws in
+                    refreshStatus = res.status
+                }
+            )
+            XCTAssertEqual(refreshStatus, .unauthorized, "a sessão saiu de verdade, mesmo com a falha no aparelho")
         }
     }
 }

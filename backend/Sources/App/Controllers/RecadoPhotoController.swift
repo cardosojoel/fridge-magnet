@@ -68,15 +68,12 @@ struct RecadoPhotoController: RouteCollection {
             return try Self.errorResponse(code: .validation, message: "recadoID inválido.", status: .badRequest)
         }
 
-        // 1. Carregar o recado sob RLS — ausente aqui significa "de outra casa" (RLS já
-        //    escopou a consulta), então 404, nunca 403 (a rota não pode confirmar a
-        //    existência de um recado alheio).
-        guard let recado = try await Recado.query(on: req.scopedDB)
-            .filter(\.$id == recadoID)
-            .first()
-        else {
-            throw Abort(.notFound)
-        }
+        // 1. Carregar o recado sob RLS, pela mesma busca de toda rota de recado por id —
+        //    ausente aqui significa "de outra casa" (RLS já escopou a consulta) ou arquivado,
+        //    então 404 para qualquer papel, nunca 403 (a rota não pode confirmar a existência
+        //    de um recado alheio nem de um arquivado; A9) — nunca uma cópia da consulta sem
+        //    o filtro.
+        let recado = try await RecadoController.loadRecadoOrNotFound(recadoID, on: req.scopedDB)
 
         // 2. Só então checar autoria (D-03, sem exceção para admin).
         guard recado.$author.id == userID else {
@@ -155,12 +152,9 @@ struct RecadoPhotoController: RouteCollection {
             return try Self.errorResponse(code: .validation, message: "recadoID inválido.", status: .badRequest)
         }
 
-        guard let recado = try await Recado.query(on: req.scopedDB)
-            .filter(\.$id == recadoID)
-            .first()
-        else {
-            throw Abort(.notFound)
-        }
+        // Mesma busca de toda rota de recado por id: casa alheia (RLS) e recado arquivado
+        // são 404 para qualquer papel (A9) — nunca uma cópia da consulta sem o filtro.
+        let recado = try await RecadoController.loadRecadoOrNotFound(recadoID, on: req.scopedDB)
 
         guard recado.$author.id == userID else {
             return try Self.errorResponse(
@@ -286,7 +280,7 @@ struct RecadoPhotoController: RouteCollection {
 
     @Sendable
     func downloadURLs(req: Request) async throws -> Response {
-        guard req.householdContext != nil else {
+        guard let context = req.householdContext else {
             throw Abort(.forbidden)
         }
 
@@ -295,11 +289,24 @@ struct RecadoPhotoController: RouteCollection {
             return try Self.jsonResponse(PhotoDownloadURLsResponse(recados: []), status: .ok)
         }
 
-        // A RLS já elimina recado de outra casa da consulta — um id alheio simplesmente não
-        // produz linha e não aparece na resposta (sem 403, para a rota nunca confirmar
-        // existência de recado alheio).
+        // Quais dos ids pedidos este requisitante pode ver: casa do contexto (explícito, além
+        // da RLS) e, para quem não é admin, só recado não arquivado — arquivado some do mural
+        // de todos; só o painel de Arquivados do admin continua vendo as fotos (A9, D-15).
+        // Id alheio, apagado ou arquivado simplesmente não aparece na resposta, sem erro
+        // (sem 403, para a rota nunca confirmar existência de recado alheio).
+        var visibleRecados = Recado.query(on: req.scopedDB)
+            .filter(\.$household.$id == context.householdID)
+            .filter(\.$id ~~ body.recadoIDs)
+        if context.role != .admin {
+            visibleRecados = visibleRecados.filter(\.$archivedAt == nil)
+        }
+        let visibleRecadoIDs = try await visibleRecados.all().map { try $0.requireID() }
+        guard !visibleRecadoIDs.isEmpty else {
+            return try Self.jsonResponse(PhotoDownloadURLsResponse(recados: []), status: .ok)
+        }
+
         let photos = try await RecadoPhoto.query(on: req.scopedDB)
-            .filter(\.$recado.$id ~~ body.recadoIDs)
+            .filter(\.$recado.$id ~~ visibleRecadoIDs)
             .sort(\.$position, .ascending)
             .all()
 
@@ -348,12 +355,9 @@ struct RecadoPhotoController: RouteCollection {
             return try Self.errorResponse(code: .validation, message: "identificador inválido.", status: .badRequest)
         }
 
-        guard let recado = try await Recado.query(on: req.scopedDB)
-            .filter(\.$id == recadoID)
-            .first()
-        else {
-            throw Abort(.notFound)
-        }
+        // Mesma busca de toda rota de recado por id: casa alheia (RLS) e recado arquivado
+        // são 404 para qualquer papel (A9) — nunca uma cópia da consulta sem o filtro.
+        let recado = try await RecadoController.loadRecadoOrNotFound(recadoID, on: req.scopedDB)
 
         guard recado.$author.id == userID else {
             return try Self.errorResponse(
@@ -380,7 +384,9 @@ struct RecadoPhotoController: RouteCollection {
         do {
             try await req.application.objectStorageClient.deleteObjects(keys: [objectKey])
         } catch {
-            req.logger.error("falha ao apagar objeto de armazenamento (foto \(photoID)): \(error)")
+            // Sem id de foto nem chave de objeto no log, e só o tipo do erro: a mensagem crua
+            // do armazenamento pode trazer a chave.
+            req.logger.error("falha ao apagar objeto de armazenamento de uma foto (\(String(describing: type(of: error))))")
         }
 
         return Response(status: .noContent)

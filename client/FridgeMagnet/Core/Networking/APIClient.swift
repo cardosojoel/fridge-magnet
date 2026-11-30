@@ -24,6 +24,10 @@ enum APIClientError: Error, Equatable {
     /// A sessão local não pôde ser renovada (refresh ausente, expirado ou revogado no
     /// servidor) — quem chamou deve tratar isso como "sessão encerrada", nunca repetir.
     case sessionExpired
+    /// O Keychain não pôde ser lido agora (por exemplo, aparelho ainda não desbloqueado desde
+    /// que ligou). NÃO é sessão encerrada: a sessão pode estar guardada; quem chamou trata como
+    /// falha passageira.
+    case sessionUnavailable
     /// Resposta HTTP com status de erro que não é 401-tratável-por-renovação.
     case http(status: Int)
     /// O corpo da resposta não decodificou como o tipo esperado.
@@ -34,11 +38,11 @@ enum APIClientError: Error, Equatable {
     case apiError(APIErrorCode)
 }
 
-/// Cliente HTTP do FridgeMagnet (D-09, D-10, D-12). `actor` para serializar renovações de 401
-/// concorrentes: dez requests que recebem 401 ao mesmo tempo devem produzir uma única
-/// chamada a `/auth/refresh`, nunca dez — sem isso, rotações concorrentes do mesmo refresh
-/// token acionariam a detecção de reuso do plano 01-04 e derrubariam a sessão legítima do
-/// membro (T-05-09, 01-RESEARCH.md).
+/// Cliente HTTP do FridgeMagnet (D-09, D-10, D-12). As telas criam quantas instâncias
+/// quiserem: a renovação de 401 e os avisos de sessão não são estado da instância, moram em
+/// `SessionCoordinator` (achado A3 do code review de 06/11/2026). Todo `APIClient()` do app
+/// divide `SessionCoordinator.shared`, então dez requisições recusadas ao mesmo tempo, em
+/// qualquer tela, produzem uma única chamada a `/auth/refresh` (F1-03, T-05-09).
 ///
 /// Zero-trust do `.claude/CLAUDE.md`: este arquivo manda um token de provedor e recebe uma
 /// sessão — nenhuma decisão de autorização é tomada aqui, e nenhum detalhe de arquitetura do
@@ -46,30 +50,39 @@ enum APIClientError: Error, Equatable {
 actor APIClient {
     private let transport: APIClientTransport
     private let baseURL: URL
-    private var refreshTask: Task<TokenPair, Error>?
-    private var onSessionExpired: (@Sendable () async -> Void)?
-    private var onSessionEstablished: (@Sendable () async -> Void)?
+    /// Dono da renovação e dos avisos de sessão. `nonisolated` para os testes conferirem, sem
+    /// `await`, que o app inteiro divide o mesmo.
+    nonisolated let session: SessionCoordinator
 
-    init(transport: APIClientTransport = URLSessionTransport(), baseURL: URL = APIConfiguration.baseURL) {
+    /// O que o app usa (telas, view models, `AppDelegate`): servidor real e o coordenador de
+    /// sessão do app inteiro.
+    init() {
+        self.transport = URLSessionTransport()
+        self.baseURL = APIConfiguration.baseURL
+        self.session = .shared
+    }
+
+    /// Para testes: transporte falso e, por padrão, um coordenador só desta instância — um
+    /// teste nunca renova nem avisa pelo coordenador do app que hospeda a suíte. Quem quer
+    /// provar o compartilhamento passa o mesmo `session` para duas instâncias.
+    init(transport: APIClientTransport, baseURL: URL, session: SessionCoordinator = SessionCoordinator()) {
         self.transport = transport
         self.baseURL = baseURL
+        self.session = session
     }
 
-    /// `SessionStore` registra aqui o que fazer quando a sessão local é encerrada pelo
-    /// próprio `APIClient` (renovação falhou) — nunca o inverso, `APIClient` nunca importa
-    /// `SessionStore` diretamente, para não inverter a direção de dependência
-    /// networking → estado de app.
-    func setSessionExpiredHandler(_ handler: @escaping @Sendable () async -> Void) {
-        onSessionExpired = handler
+    /// `SessionStore` registra aqui o que fazer quando a sessão acaba (renovação recusada ou
+    /// sessão já apagada), em qualquer instância que divida o mesmo coordenador. `APIClient`
+    /// nunca importa `SessionStore`: a dependência vai de networking para estado de app.
+    nonisolated func setSessionExpiredHandler(_ handler: @escaping @Sendable () async -> Void) async {
+        await session.setSessionExpiredHandler(handler)
     }
 
-    /// `PushRegistrationService` registra aqui (plano 01-12, D-15) — chamado sempre que este
-    /// `APIClient` grava um novo par de tokens no Keychain, o que cobre exatamente os dois
-    /// momentos que D-15 exige reregistro: um novo login bem-sucedido (`createSession`) e
-    /// uma renovação de sessão bem-sucedida (`doRefresh`). Mesma direção de dependência do
-    /// `onSessionExpired` acima: `APIClient` nunca importa `PushRegistrationService`.
-    func setSessionEstablishedHandler(_ handler: @escaping @Sendable () async -> Void) {
-        onSessionEstablished = handler
+    /// `PushRegistrationService` registra aqui (plano 01-12, D-15): chamado a cada login
+    /// (`createSession`) e a cada renovação bem-sucedida, de qualquer instância que divida o
+    /// mesmo coordenador. Mesma direção de dependência do aviso acima.
+    nonisolated func setSessionEstablishedHandler(_ handler: @escaping @Sendable () async -> Void) async {
+        await session.setSessionEstablishedHandler(handler)
     }
 
     // MARK: - Rotas
@@ -91,7 +104,7 @@ actor APIClient {
         }
         let session = try Self.decode(SessionResponse.self, from: data)
         KeychainTokenStore.save(TokenPair(accessToken: session.accessToken, refreshToken: session.refreshToken))
-        await onSessionEstablished?()
+        await self.session.sessionEstablished()
         return session
     }
 
@@ -116,7 +129,7 @@ actor APIClient {
         let body = try Self.encoder.encode(CreateHouseholdRequest(name: name))
         let (data, response) = try await send(path: "api/v1/households", method: "POST", body: body, requiresAuth: true)
         guard response.statusCode == 201 else {
-            throw APIClientError.http(status: response.statusCode)
+            throw Self.typedError(from: data, fallbackStatus: response.statusCode)
         }
         return try Self.decode(HouseholdDTO.self, from: data)
     }
@@ -164,8 +177,9 @@ actor APIClient {
     }
 
     /// `GET /api/v1/households/current/invites` — roda sob RLS na rota escopada; um
-    /// convite de outra casa não tem como chegar aqui (IDENT-05, T-09-03). Ordenado do mais
-    /// recente para o mais antigo pelo servidor.
+    /// convite de outra casa não tem como chegar aqui (IDENT-05, T-09-03). Só convites
+    /// vivos (não revogados e dentro da validade), do mais recente para o mais antigo; lista
+    /// vazia quer dizer que a casa não tem código válido.
     func listInvites() async throws -> [InviteDTO] {
         let (data, response) = try await send(
             path: "api/v1/households/current/invites", method: "GET", body: nil, requiresAuth: true
@@ -174,6 +188,17 @@ actor APIClient {
             throw APIClientError.http(status: response.statusCode)
         }
         return try Self.decode([InviteDTO].self, from: data)
+    }
+
+    /// `DELETE /api/v1/households/current/invites` — só admin no servidor; invalida todos os
+    /// códigos vivos da casa. 204 sem corpo; qualquer outro status vira erro tipado.
+    func revokeInvites() async throws {
+        let (data, response) = try await send(
+            path: "api/v1/households/current/invites", method: "DELETE", body: nil, requiresAuth: true
+        )
+        guard response.statusCode == 204 else {
+            throw Self.typedError(from: data, fallbackStatus: response.statusCode)
+        }
     }
 
     /// `POST /api/v1/households/join` (plano 01-06) — mapeia `APIErrorResponse.code` para
@@ -203,10 +228,16 @@ actor APIClient {
     }
 
     /// `DELETE /api/v1/households/current/membership` (plano 01-10) — auto-serviço, qualquer
-    /// papel pode sair; `lastAdmin` é o único código de erro tipado esperado aqui.
-    func leaveHousehold() async throws {
+    /// papel pode sair. Erros tipados esperados: `lastAdmin` (único admin com outras pessoas na
+    /// casa) e `householdDeletionNotConfirmed` (quem está sozinho sai sem confirmar apagar).
+    /// Só manda a confirmação quando a pessoa confirmou apagar a casa que estava na tela, e ela
+    /// nomeia essa casa; quem decide se a casa é apagada é o servidor.
+    func leaveHousehold(confirmingDeletionOf householdID: UUID? = nil) async throws {
+        let body: Data? = try householdID.map {
+            try Self.encoder.encode(LeaveHouseholdRequest(confirmsDeletionOfHouseholdID: $0))
+        }
         let (data, response) = try await send(
-            path: "api/v1/households/current/membership", method: "DELETE", body: nil, requiresAuth: true
+            path: "api/v1/households/current/membership", method: "DELETE", body: body, requiresAuth: true
         )
         guard response.statusCode == 204 else {
             throw Self.typedError(from: data, fallbackStatus: response.statusCode)
@@ -324,6 +355,22 @@ actor APIClient {
             throw APIClientError.http(status: response.statusCode)
         }
         return try Self.decode(PhotoDownloadURLsResponse.self, from: data)
+    }
+
+    /// `POST /api/v1/recados/reminders/active` (A10) — dos recados que têm lembrete pendente
+    /// neste aparelho, quais o servidor ainda reconhece com lembrete. Quem chama trata
+    /// qualquer falha (rede, status diferente de 200, corpo que não decodifica) como "não sei"
+    /// e não remove nada. Status diferente de 200 lança `.http(status:)`; corpo inválido,
+    /// `.decoding`.
+    func activeReminderRecadoIDs(_ recadoIDs: [UUID]) async throws -> Set<UUID> {
+        let body = try Self.encoder.encode(ActiveReminderLookupRequest(recadoIDs: recadoIDs))
+        let (data, response) = try await send(
+            path: "api/v1/recados/reminders/active", method: "POST", body: body, requiresAuth: true
+        )
+        guard response.statusCode == 200 else {
+            throw APIClientError.http(status: response.statusCode)
+        }
+        return Set(try Self.decode(ActiveReminderLookupResponse.self, from: data).activeRecadoIDs)
     }
 
     /// `PUT /api/v1/recados/:recadoID/reactions` (plano 02-07, rota de definir do
@@ -457,14 +504,23 @@ actor APIClient {
         return try Self.decode([RecadoDTO].self, from: data)
     }
 
-    /// `POST /api/v1/auth/logout` — D-11: o logout do servidor é o que vale. Sempre apaga o
-    /// Keychain local, mesmo que a chamada de rede falhe (o dispositivo não deve continuar
-    /// achando que está logado só porque a rede caiu no momento do logout).
-    func logout() async {
-        guard let pair = KeychainTokenStore.read() else { return }
-        let body = try? Self.encoder.encode(LogoutRequest(refreshToken: pair.refreshToken))
-        _ = try? await send(path: "api/v1/auth/logout", method: "POST", body: body, requiresAuth: false)
-        KeychainTokenStore.delete()
+    /// `POST /api/v1/auth/logout` — encerra a sessão neste aparelho na hora e avisa o servidor
+    /// em seguida. O Keychain é apagado antes de qualquer espera: com rede fraca, a resposta
+    /// pode demorar até o prazo do transporte, e fechar o app nesse intervalo não pode deixar
+    /// a conta salva aqui; um segundo logout não acha mais nada para mandar, e a resposta
+    /// atrasada não apaga a sessão de quem entrar depois. A chamada leva o refresh token
+    /// lido antes de apagar e o token de push deste aparelho, quando há um, para o servidor
+    /// parar de mandar avisos da conta que saiu. Devolve a chamada em andamento (nula quando
+    /// não havia sessão salva) para quem quiser esperar por ela; falha de rede é ignorada.
+    /// Ler e apagar é uma operação só (`take`): uma renovação de outra tela que responda no
+    /// meio não deixa o par dela guardado, e a renovação que responder depois descarta o par
+    /// (`SessionCoordinator.refresh`).
+    func beginLogout(apnsToken: String? = nil) -> Task<Void, Never>? {
+        guard let pair = KeychainTokenStore.take() else { return nil }
+        let body = try? Self.encoder.encode(LogoutRequest(refreshToken: pair.refreshToken, apnsToken: apnsToken))
+        return Task {
+            _ = try? await self.send(path: "api/v1/auth/logout", method: "POST", body: body, requiresAuth: false)
+        }
     }
 
     // MARK: - Núcleo: Bearer + renovação em 401 serializada
@@ -479,63 +535,59 @@ actor APIClient {
         body: Data?,
         requiresAuth: Bool
     ) async throws -> (Data, HTTPURLResponse) {
-        let accessToken = requiresAuth ? KeychainTokenStore.read()?.accessToken : nil
-        let request = Self.buildRequest(baseURL: baseURL, path: path, method: method, body: body, accessToken: accessToken)
+        // O token e o número da sessão saem da mesma leitura: no 401, o coordenador só renova
+        // se a sessão guardada ainda for a desta requisição.
+        let stored = requiresAuth ? KeychainTokenStore.readWithSessionNumber() : nil
+        let request = Self.buildRequest(baseURL: baseURL, path: path, method: method, body: body, accessToken: stored?.pair?.accessToken)
         let (data, response) = try await transport.send(request)
 
         // Rotas não-autenticadas (ex.: /auth/session) nunca tentam renovar em 401 — um 401
         // ali é "credencial de provedor inválida", não "sessão do FridgeMagnet expirada".
-        guard requiresAuth, response.statusCode == 401 else {
+        guard let stored, response.statusCode == 401 else {
             return (data, response)
         }
 
-        // Uma única retentativa (T-05-05): se a renovação falhar, o erro sobe e a sessão já
-        // foi encerrada por `doRefresh`. Se a retentativa também vier 401, devolvemos essa
-        // resposta sem tentar de novo — evita laço infinito.
-        let newPair = try await performRefresh()
+        // Uma única retentativa (T-05-05): se a renovação falhar, o erro sobe e o coordenador
+        // já encerrou a sessão (ou, com o Keychain ilegível, não mexeu em nada). Se a
+        // retentativa também vier 401, devolvemos essa resposta sem tentar de novo — evita
+        // laço infinito.
+        let newPair = try await session.refresh(
+            forSession: stored.sessionNumber,
+            using: { refreshToken in try await self.requestRefresh(refreshToken: refreshToken) },
+            revokeDiscarded: { pair in await self.revokeDiscardedSession(pair) }
+        )
         let retryRequest = Self.buildRequest(baseURL: baseURL, path: path, method: method, body: body, accessToken: newPair.accessToken)
         return try await transport.send(retryRequest)
     }
 
-    /// Serializa renovações concorrentes: a primeira chamada cria a `Task` de renovação e a
-    /// guarda; chamadas concorrentes seguintes encontram a `Task` já em voo e só aguardam o
-    /// mesmo resultado, em vez de disparar uma segunda chamada a `/auth/refresh`.
-    private func performRefresh() async throws -> TokenPair {
-        if let existing = refreshTask {
-            return try await existing.value
-        }
-        let task = Task { try await self.doRefresh() }
-        refreshTask = task
-        do {
-            let pair = try await task.value
-            refreshTask = nil
-            return pair
-        } catch {
-            refreshTask = nil
-            throw error
-        }
-    }
-
-    private func doRefresh() async throws -> TokenPair {
-        guard let current = KeychainTokenStore.read() else {
-            throw APIClientError.sessionExpired
-        }
-        let body = try Self.encoder.encode(RefreshRequest(refreshToken: current.refreshToken))
+    /// Só o pedido HTTP de renovação, para `SessionCoordinator.refresh(forSession:using:revokeDiscarded:)`:
+    /// Keychain, avisos e a garantia de uma renovação por vez ficam no coordenador.
+    private func requestRefresh(refreshToken: String) async throws -> SessionCoordinator.RefreshOutcome {
+        let body = try Self.encoder.encode(RefreshRequest(refreshToken: refreshToken))
         let request = Self.buildRequest(baseURL: baseURL, path: "api/v1/auth/refresh", method: "POST", body: body, accessToken: nil)
         let (data, response) = try await transport.send(request)
+        // O servidor colapsa token inexistente/expirado/revogado no mesmo 401 — não há motivo
+        // para diferenciar aqui. Qualquer resposta que não seja 200 significa "esta sessão
+        // acabou".
         guard response.statusCode == 200 else {
-            // SessionService (01-04) colapsa token inexistente/expirado/revogado no mesmo
-            // 401 — não há motivo para diferenciar aqui. Qualquer resposta que não seja 200
-            // significa "esta sessão acabou": apaga o Keychain e avisa quem está observando.
-            KeychainTokenStore.delete()
-            await onSessionExpired?()
-            throw APIClientError.sessionExpired
+            return .rejected
         }
-        let session = try Self.decode(SessionResponse.self, from: data)
-        let pair = TokenPair(accessToken: session.accessToken, refreshToken: session.refreshToken)
-        KeychainTokenStore.save(pair)
-        await onSessionEstablished?()
-        return pair
+        let renewed = try Self.decode(SessionResponse.self, from: data)
+        return .renewed(TokenPair(accessToken: renewed.accessToken, refreshToken: renewed.refreshToken))
+    }
+
+    /// O servidor emitiu um par que o aparelho não vai guardar (a sessão mudou durante a
+    /// renovação): pede que ele seja revogado, para não ficar sessão viva sem dono. Melhor
+    /// esforço e sem ninguém esperar. Vai sem o token de push porque o desligamento do
+    /// aparelho já está com o logout que causou o descarte: ele levou o token de push com o
+    /// refresh token anterior, e o servidor trata esse token já rotacionado como o fim do
+    /// login (derruba a família, este par junto, e desliga o aparelho), mesmo se o app fechar
+    /// antes de esta revogação sair.
+    private func revokeDiscardedSession(_ pair: TokenPair) {
+        let body = try? Self.encoder.encode(LogoutRequest(refreshToken: pair.refreshToken))
+        Task {
+            _ = try? await self.send(path: "api/v1/auth/logout", method: "POST", body: body, requiresAuth: false)
+        }
     }
 
     private static func buildRequest(
@@ -573,6 +625,11 @@ actor APIClient {
     /// (fixtures codificadas por este mesmo encoder) mas falha contra o servidor real —
     /// exatamente o furo que derrubou a lista de membros e o feed no primeiro login real
     /// (2026-08-17).
+    ///
+    /// A chave `fridgeMagnetLenientEnums` do decodificador liga a leitura tolerante dos enums
+    /// do contrato (A18): valor novo do servidor vira `.unknown` em vez de derrubar a resposta
+    /// inteira. Só este decodificador de respostas a liga. O `encoder` não tem equivalente:
+    /// `.unknown` nunca é enviado.
     private static let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -582,6 +639,7 @@ actor APIClient {
     private static let decoder: JSONDecoder = {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
+        decoder.userInfo[.fridgeMagnetLenientEnums] = true
         return decoder
     }()
 

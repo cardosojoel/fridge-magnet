@@ -13,17 +13,16 @@ struct DeviceController: RouteCollection {
     func boot(routes: any RoutesBuilder) throws {
         let devices = routes.grouped("api", "v1", "devices")
         let authenticated = devices.grouped(SessionAuthenticator(), User.guardMiddleware())
-        let scoped = authenticated.grouped(HouseholdContextMiddleware())
-        scoped.post(use: register)
+        // Fora de `HouseholdContextMiddleware` de propósito: quem ainda não tem casa também
+        // precisa tirar este aparelho da conta anterior (achado C1). O contexto é aplicado
+        // dentro do próprio handler, com a mesma consulta do middleware.
+        authenticated.post(use: register)
     }
 
     // MARK: POST /api/v1/devices
 
     @Sendable
     func register(req: Request) async throws -> Response {
-        guard let context = req.householdContext else {
-            throw Abort(.forbidden)
-        }
         let user = try req.auth.require(User.self)
         let userID = try user.requireID()
 
@@ -32,47 +31,53 @@ struct DeviceController: RouteCollection {
         guard !trimmedToken.isEmpty else {
             return try Self.errorResponse(code: .validation, message: "apnsToken inválido.", status: .badRequest)
         }
+        let platform = body.platform.rawValue
+        let environment = body.environment.rawValue
 
-        // A cláusula extra da policy de `device_tokens` (`user_id = app.current_user_id`,
-        // ver `CreateDeviceTokens`) é o que faz esta busca enxergar a própria linha do
-        // dispositivo mesmo quando ela ainda pertence à casa anterior — sem essa cláusula,
-        // "o mesmo dispositivo trocando de casa" bateria no índice único de `apns_token` em
-        // vez de mover a linha.
-        if let existing = try await DeviceToken.query(on: req.scopedDB)
-            .filter(\.$apnsToken == trimmedToken)
-            .first()
-        {
-            // user_id/household_id vêm sempre do JWT/contexto do servidor, nunca do corpo
-            // do request — `DeviceRegistrationRequest` nem carrega esses campos (IDENT-06).
-            existing.$user.id = userID
-            existing.$household.id = context.householdID
-            existing.platform = body.platform.rawValue
-            existing.environment = body.environment.rawValue
-            try await existing.save(on: req.scopedDB)
+        // Usuário e casa vêm do JWT verificado e de `household_members` — nunca do corpo
+        // (`DeviceRegistrationRequest` nem carrega esses campos, IDENT-06). A resolução de casa
+        // é a de `HouseholdContextMiddleware.membership(of:on:)`, o mesmo helper do middleware,
+        // que falha fechado se a pessoa tiver mais de uma filiação.
+        // `claim_device_token` (migração `AddDeviceTokenClaim`) faz o upsert pelo token, ou
+        // apaga a linha quando não há casa. Nenhum log aqui leva o token.
+        let outcome = try await req.db.transaction { transactionDB -> String in
+            guard let sql = transactionDB as? SQLDatabase else {
+                fatalError("DeviceController.register exige um SQLDatabase (FluentSQL escape hatch)")
+            }
+            try await HouseholdContextMiddleware.applyCurrentUserContext(userID: userID, on: transactionDB)
+            if let membership = try await HouseholdContextMiddleware.membership(of: userID, on: transactionDB) {
+                try await HouseholdContextMiddleware.applyCurrentHouseholdContext(
+                    householdID: membership.$household.id,
+                    on: transactionDB
+                )
+            }
+            guard let row = try await sql.raw("""
+                SELECT claim_device_token(\(bind: trimmedToken), \(bind: platform), \(bind: environment)) AS outcome
+                """).first()
+            else {
+                throw Abort(.internalServerError)
+            }
+            return try row.decode(column: "outcome", as: String.self)
+        }
+
+        switch outcome {
+        case "created":
+            return Response(status: .created)
+        case "updated":
             return Response(status: .ok)
-        }
-
-        let deviceToken = DeviceToken(
-            userID: userID,
-            householdID: context.householdID,
-            apnsToken: trimmedToken,
-            platform: body.platform.rawValue,
-            environment: body.environment.rawValue
-        )
-        do {
-            try await deviceToken.save(on: req.scopedDB)
-        } catch let error as any DatabaseError where error.isConstraintFailure {
-            // Colisão em `apns_token` de uma linha que a policy desta sessão não enxerga
-            // (ex.: o mesmo aparelho físico reatribuído a um usuário totalmente diferente,
-            // em outra casa, sem nenhum vínculo prévio) — fora do escopo dos casos deste
-            // plano; falha de forma explícita em vez de um 500 opaco.
+        case "released":
+            // Sem casa, a linha da conta anterior foi apagada e não há onde guardar o
+            // aparelho — mesmo 403 do `HouseholdContextMiddleware`.
             return try Self.errorResponse(
-                code: .validation,
-                message: "Este dispositivo já está registrado.",
-                status: .conflict
+                code: .forbidden,
+                message: "Você ainda não pertence a uma casa.",
+                status: .forbidden
             )
+        default:
+            // Resultado que a função não devolve hoje: nunca vira sucesso nem 403 por engano.
+            req.logger.error("Registro de aparelho: resultado inesperado da transferência")
+            throw Abort(.internalServerError)
         }
-        return Response(status: .created)
     }
 
     // MARK: POST /api/v1/dev/push-test (só development, ver `registerDevRoutes`)

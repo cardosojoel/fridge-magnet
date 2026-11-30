@@ -12,6 +12,8 @@ import SwiftUI
 /// `ComposeRecadoView` desde a Task 3 do plano 02-05.
 struct MuralFeedView: View {
     @State private var viewModel = MuralFeedViewModel()
+    /// Volta do app para a frente: dispara a poda dos lembretes pelo conjunto vivo (A10).
+    @Environment(\.scenePhase) private var scenePhase
     @State private var isComposePresented = false
     @State private var editingRecado: RecadoDTO?
     /// Recado aberto no detalhe (plano 02-07 Task 3) — `.sheet(item:)` em vez de um par
@@ -74,6 +76,15 @@ struct MuralFeedView: View {
         .task {
             await viewModel.load()
         }
+        // A10: o app que volta para a frente com o Mural aberto não roda a `.task` de novo,
+        // então a poda dos lembretes de recado apagado ou arquivado em outro aparelho também
+        // roda aqui, sem recarregar o feed. Sem `initial: true`: na abertura, a `.task` acima
+        // já carrega e poda.
+        .onChange(of: scenePhase) { _, newPhase in
+            if newPhase == .active {
+                Task { await viewModel.pruneOrphanReminders() }
+            }
+        }
         .refreshable {
             await viewModel.reloadFromTop()
         }
@@ -117,6 +128,8 @@ struct MuralFeedView: View {
             // desligada quando ninguém mexeu — sem ela, a folha de configuração abriria
             // vazia num recado que tem lembrete, e qualquer toque no lembrete depois
             // disso mandaria um par novo em vez de preservar o guardado.
+            // As menções também vêm pré-carregadas (A11): o seletor abre marcado, e salvar
+            // sem mexer nele não fala de menção.
             ComposeRecadoView(
                 mode: .editing(recadoID: editingRecado.id),
                 initialText: editingRecado.text ?? "",
@@ -125,7 +138,8 @@ struct MuralFeedView: View {
                     editingRecado.remindOffsetSeconds.map {
                         ComposeRecadoViewModel.SelectedReminder(eventAt: eventAt, remindOffsetSeconds: $0)
                     }
-                }
+                },
+                initialMentions: editingRecado.mentions
             ) { _ in
                 Task { await viewModel.reloadFromTop() }
             }

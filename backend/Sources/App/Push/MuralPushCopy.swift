@@ -1,39 +1,25 @@
 import Foundation
 
-/// Contrato de cópia dos pushes de @menção do mural (D-05, D-09) — texto verbatim do
-/// `02-UI-SPEC.md` §Copywriting Contract ("Push — @mention in recado" / "Push — @mention in
-/// comment"). Este arquivo é a ÚNICA cópia destas strings no backend: nenhuma view do
-/// cliente as duplica, porque o corpo do push é renderizado pelo APNs na tela de bloqueio do
-/// aparelho, não pelo app.
+/// Cópia dos pushes de @menção do mural (D-05, D-09). O título segue o `02-UI-SPEC.md`
+/// §Copywriting Contract ("Push — @mention in recado" / "Push — @mention in comment"); os
+/// corpos não: o contrato previa um trecho do recado depois do nome do autor, e a decisão do
+/// Joel de 29/11/2026 (achado A15) tirou esse trecho. Este arquivo é a ÚNICA cópia destas
+/// strings, no backend e no cliente: nenhuma view do app as duplica, porque o push é
+/// renderizado pelo APNs na tela bloqueada do aparelho, não pelo app.
 enum MuralPushCopy {
     /// Título de todo push de @menção — recado ou comentário, mesmo texto nos dois casos.
     static let mentionTitle = "Você foi mencionado"
 
-    private static let previewMaxLength = 80
-
-    static func recadoMentionBody(author: String, preview: String) -> String {
-        "\(author) marcou você num recado: \"\(preview)\""
+    /// Texto genérico por decisão do Joel de 29/11/2026 (achado A15, R3): o aviso aparece na
+    /// tela bloqueada e nunca leva trecho do recado ou do comentário. Nenhum parâmetro aqui
+    /// recebe o texto, de propósito.
+    static func recadoMentionBody(author: String) -> String {
+        "\(author) marcou você num recado"
     }
 
-    /// Consumida pelo plano 02-03 a partir da criação de comentário (D-09) — mesma
-    /// infraestrutura de fan-out, corpo de cópia diferente.
-    static func commentMentionBody(author: String, preview: String) -> String {
-        "\(author) marcou você num comentário: \"\(preview)\""
-    }
-
-    /// Texto truncado em ~80 caracteres (com elipse quando truncado), ou a prévia fixa de
-    /// foto (ver retorno abaixo) quando não há texto — o recado/comentário sem nenhum texto
-    /// (D-01: recado só-foto) usa sempre essa prévia fixa, independente de `hasPhotos`.
-    /// `hasPhotos` existe por simetria com o plano 02-04 (fotos de verdade) e não é lido
-    /// hoje, porque nenhuma rota desta fase grava foto ainda.
-    static func preview(fromText text: String?, hasPhotos: Bool) -> String {
-        guard let text, !text.isEmpty else {
-            return "uma foto"
-        }
-        guard text.count > previewMaxLength else {
-            return text
-        }
-        let truncated = text.prefix(previewMaxLength)
-        return "\(truncated)…"
+    /// Mesma infraestrutura de fan-out do recado (D-09), corpo de cópia diferente. Também
+    /// sem trecho do comentário (A15).
+    static func commentMentionBody(author: String) -> String {
+        "\(author) marcou você num comentário"
     }
 }

@@ -24,6 +24,7 @@ final class JoinByCodeViewModel {
     enum SubmitError: Equatable {
         case invalidOrExpired
         case householdFull
+        case alreadyMember
         case generic
     }
 
@@ -37,6 +38,10 @@ final class JoinByCodeViewModel {
 
     private(set) var isSubmitting = false
     private(set) var submitError: SubmitError?
+    /// Verdadeiro só depois de o servidor dizer que a pessoa já pertence a uma casa: a tela
+    /// reconfirma a sessão para levá-la de volta para essa casa, em vez de a deixar presa na
+    /// mensagem de erro.
+    private(set) var needsSessionRefresh = false
     /// Preenchido quando `POST /api/v1/households/join` responde com sucesso —
     /// `JoinByCodeView` observa isto para acionar `SessionStore.hydrate()`, a mesma
     /// reconfirmação server-truth usada por `OnboardingViewModel` desde o plano 01-07
@@ -55,6 +60,7 @@ final class JoinByCodeViewModel {
         switch submitError {
         case .invalidOrExpired: FMCopy.onboardingInvalidCodeError
         case .householdFull: FMCopy.onboardingHouseholdFullError
+        case .alreadyMember: FMCopy.onboardingAlreadyMemberError
         case .generic: FMCopy.onboardingCreateGenericError
         case nil: nil
         }
@@ -73,6 +79,7 @@ final class JoinByCodeViewModel {
         guard canSubmit else { return }
         isSubmitting = true
         submitError = nil
+        needsSessionRefresh = false
         do {
             let household = try await apiClient.joinHousehold(code: code)
             joinedHousehold = household
@@ -80,6 +87,9 @@ final class JoinByCodeViewModel {
             submitError = .invalidOrExpired
         } catch APIClientError.apiError(.householdFull) {
             submitError = .householdFull
+        } catch APIClientError.apiError(.alreadyMember) {
+            submitError = .alreadyMember
+            needsSessionRefresh = true
         } catch {
             submitError = .generic
         }

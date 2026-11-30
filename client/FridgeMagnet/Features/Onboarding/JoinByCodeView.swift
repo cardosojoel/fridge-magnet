@@ -87,7 +87,9 @@ struct JoinByCodeView: View {
     private func submit() {
         Task {
             await viewModel.submit()
-            if viewModel.joinedHousehold != nil {
+            // Quem já tem casa (o gate pode ter aparecido por falha de rede) volta para ela em
+            // vez de ficar preso na mensagem: o servidor já recusou a segunda casa.
+            if viewModel.joinedHousehold != nil || viewModel.needsSessionRefresh {
                 await sessionStore.hydrate()
             }
         }

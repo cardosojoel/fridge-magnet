@@ -42,4 +42,41 @@ final class KeychainTokenStoreTests: XCTestCase {
         KeychainTokenStore.delete()
         XCTAssertNil(KeychainTokenStore.read())
     }
+
+    func testReplaceOnlyWritesWhileTheSameSessionIsSaved() {
+        let current = TokenPair(accessToken: "a1", refreshToken: "r1")
+        let renewed = TokenPair(accessToken: "a2", refreshToken: "r2")
+        KeychainTokenStore.save(current)
+
+        XCTAssertFalse(KeychainTokenStore.replace(ifRefreshTokenIs: "outro", with: renewed))
+        XCTAssertEqual(KeychainTokenStore.read(), current, "sessão diferente: nada muda")
+
+        XCTAssertTrue(KeychainTokenStore.replace(ifRefreshTokenIs: "r1", with: renewed))
+        XCTAssertEqual(KeychainTokenStore.read(), renewed)
+
+        KeychainTokenStore.delete()
+        XCTAssertFalse(KeychainTokenStore.replace(ifRefreshTokenIs: "r2", with: current))
+        XCTAssertNil(KeychainTokenStore.read(), "sessão que sumiu não volta")
+    }
+
+    func testConditionalDeleteOnlyRemovesTheSameSession() {
+        let current = TokenPair(accessToken: "a1", refreshToken: "r1")
+        KeychainTokenStore.save(current)
+
+        XCTAssertFalse(KeychainTokenStore.delete(ifRefreshTokenIs: "outro"))
+        XCTAssertEqual(KeychainTokenStore.read(), current)
+
+        XCTAssertTrue(KeychainTokenStore.delete(ifRefreshTokenIs: "r1"))
+        XCTAssertNil(KeychainTokenStore.read())
+        XCTAssertFalse(KeychainTokenStore.delete(ifRefreshTokenIs: "r1"))
+    }
+
+    func testTakeReturnsTheSavedPairAndLeavesNothing() {
+        let pair = TokenPair(accessToken: "a1", refreshToken: "r1")
+        KeychainTokenStore.save(pair)
+
+        XCTAssertEqual(KeychainTokenStore.take(), pair)
+        XCTAssertNil(KeychainTokenStore.read())
+        XCTAssertNil(KeychainTokenStore.take())
+    }
 }

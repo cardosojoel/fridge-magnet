@@ -25,6 +25,7 @@ protocol LocalNotificationScheduling {
     func removePending(identifiers: [String])
     func replaceCategories(_ categories: Set<UNNotificationCategory>)
     func readAuthorizationStatus() async -> UNAuthorizationStatus
+    func clearDelivered()
 }
 
 /// Encaminhamento do centro real para o protocolo — cada operação mapeia para a API
@@ -50,6 +51,10 @@ extension UNUserNotificationCenter: LocalNotificationScheduling {
 
     func readAuthorizationStatus() async -> UNAuthorizationStatus {
         await notificationSettings().authorizationStatus
+    }
+
+    func clearDelivered() {
+        removeAllDeliveredNotifications()
     }
 }
 
@@ -100,14 +105,25 @@ final class NotificationAuthorizationGatewayRequester: ReminderAuthorizationRequ
     }
 }
 
+/// O que a sessão pede quando a conta deixa de valer neste aparelho (saiu, venceu, ou o
+/// servidor confirmou que não há mais casa): nenhum lembrete de recado daquela conta pode
+/// continuar tocando aqui, nem ficar na Central de Notificações.
+@MainActor
+protocol AccountNotificationClearing: AnyObject {
+    func clearAccountNotifications() async
+}
+
+extension RecadoReminderScheduler: AccountNotificationClearing {}
+
 /// Agendador de lembrete local de recado (D-16, plano 02-15) — cada aparelho da casa
 /// agenda sozinho a notificação local ao ver o recado no mural, incluindo o do autor.
 ///
 /// **Sem estado próprio** (`<planner_assumptions>` item 2): todo o estado vive nas
 /// requisições pendentes do próprio sistema, que sobrevivem ao app fechado — cada
 /// consumidor pode construir a própria instância (mesmo padrão de `APIClient()` como
-/// valor padrão em todo view-model), sem singleton e sem injeção por ambiente. O único
-/// estado global é a porta de permissão acima, global exatamente porque tem de ser única.
+/// valor padrão em todo view-model), sem singleton e sem injeção por ambiente. Os únicos
+/// estados globais são a porta de permissão acima, global exatamente porque tem de ser única,
+/// e o contador de fins de conta (`accountClearCount`), pelo mesmo motivo.
 ///
 /// Nenhuma falha deste arquivo pode derrubar o app: agendar é uma operação que pode
 /// lançar, e o tratamento é registrar e seguir — mesma disciplina já escrita na Fase 1
@@ -151,7 +167,19 @@ final class RecadoReminderScheduler {
     /// diferentes é a forma clássica de o cancelamento silenciosamente não cancelar nada
     /// (a falha nem aparece — a requisição órfã só toca no futuro).
     static func requestIdentifier(for recadoID: UUID) -> String {
-        "recado-\(recadoID.uuidString)-reminder"
+        "\(identifierPrefix)\(recadoID.uuidString)\(identifierSuffix)"
+    }
+
+    nonisolated private static let identifierPrefix = "recado-"
+    nonisolated private static let identifierSuffix = "-reminder"
+
+    /// Inverso de `requestIdentifier(for:)` — o ÚNICO ponto que lê o identificador de volta.
+    /// Qualquer coisa que não seja exatamente `recado-<uuid>-reminder` (outro módulo, versão
+    /// futura, malformado) devolve nulo e nunca entra na poda pelo conjunto vivo (A10).
+    static func recadoID(fromRequestIdentifier identifier: String) -> UUID? {
+        guard identifier.hasPrefix(identifierPrefix), identifier.hasSuffix(identifierSuffix),
+              identifier.count >= identifierPrefix.count + identifierSuffix.count else { return nil }
+        return UUID(uuidString: String(identifier.dropFirst(identifierPrefix.count).dropLast(identifierSuffix.count)))
     }
 
     /// Teto NOSSO de requisições pendentes (`<planner_assumptions>` item 4): o sistema
@@ -171,6 +199,10 @@ final class RecadoReminderScheduler {
     /// extração de valores primitivos da resposta acontece antes do salto pro MainActor).
     nonisolated static let userInfoRecadoIDKey = "recadoID"
     nonisolated static let userInfoEventAtKey = "eventAt"
+    /// Nome de exibição do autor: com ele o adiar monta o título genérico de novo, em vez de
+    /// copiar o título da notificação entregue (que, nos lembretes da versão antiga, levava
+    /// trecho do recado).
+    nonisolated static let userInfoAuthorNameKey = "authorName"
 
     // MARK: - Dependências
 
@@ -226,7 +258,12 @@ final class RecadoReminderScheduler {
     ///   sem varrer a lista de pendentes);
     /// - recados que **não** vieram no lote nunca são tocados: a paginação mostra só
     ///   parte do mural, e remover "tudo que não vi agora" apagaria os lembretes do
-    ///   resto da casa (T-02-93 — a regressão mais provável desta onda).
+    ///   resto da casa (T-02-93 — a regressão mais provável desta onda). A reconciliação
+    ///   do lote continua sem tocar em ausente; o único caminho que remove lembrete de
+    ///   recado ausente é a poda pelo conjunto vivo (`pendingReminderRecadoIDs` +
+    ///   `cancelReminders`, chamada por `MuralFeedViewModel.pruneOrphanReminders()` depois
+    ///   de cada carga do mural e quando o app volta para a frente), e só com a resposta
+    ///   do servidor.
     ///
     /// Teto (`maxPendingRequests`): com o número de pendentes no limite, só entra um
     /// lembrete que dispare antes do pendente mais distante — e nesse caso o mais
@@ -293,9 +330,111 @@ final class RecadoReminderScheduler {
 
     /// Remove a requisição pendente daquele recado neste aparelho — usada por arquivar
     /// (`MuralFeedViewModel.archive`), apagar (`MuralFeedView.handleDelete`) e, nos
-    /// outros aparelhos, pela reconciliação do recado que voltou sem lembrete.
+    /// outros aparelhos, pela reconciliação do recado que voltou sem lembrete e pela poda
+    /// pelo conjunto vivo (`cancelReminders(recadoIDs:)`).
     func cancelReminder(recadoID: UUID) {
         center.removePending(identifiers: [Self.requestIdentifier(for: recadoID)])
+    }
+
+    // MARK: - Poda pelo conjunto vivo do servidor (A10)
+
+    /// Ids dos recados que têm lembrete pendente neste aparelho (agendado ou adiado), na
+    /// ordem da lista do centro e sem repetição. Identificador que não é de recado fica de
+    /// fora. Sem permissão (indeterminada ou negada) devolve vazio — nada toca, então não há
+    /// o que podar — e nunca pede permissão.
+    func pendingReminderRecadoIDs() async -> [UUID] {
+        switch await center.readAuthorizationStatus() {
+        case .notDetermined, .denied:
+            return []
+        default:
+            break
+        }
+        var seen = Set<UUID>()
+        var ids: [UUID] = []
+        for request in await center.listPendingRequests() {
+            guard let id = Self.recadoID(fromRequestIdentifier: request.identifier),
+                  seen.insert(id).inserted else { continue }
+            ids.append(id)
+        }
+        return ids
+    }
+
+    /// Remove os lembretes pendentes de todos esses recados numa chamada só. Lista vazia
+    /// não chama o centro.
+    func cancelReminders(recadoIDs: [UUID]) {
+        guard !recadoIDs.isEmpty else { return }
+        center.removePending(identifiers: recadoIDs.map(Self.requestIdentifier(for:)))
+    }
+
+    // MARK: - Fim da conta neste aparelho
+
+    /// Quantas vezes a conta deixou de valer neste aparelho desde que o app abriu. Global, e
+    /// não da instância, porque quem limpa (a sessão) e quem poda (o feed) têm agendadores
+    /// próprios. A poda pelo conjunto vivo guarda o valor antes de perguntar ao servidor e
+    /// descarta a resposta se ele mudou no caminho: a resposta de uma sessão que já acabou não
+    /// retira lembrete da sessão seguinte.
+    private(set) static var accountClearCount = 0
+
+    /// Tira todo lembrete de recado pendente (agendado ou adiado, mesmo identificador) e
+    /// limpa as notificações já entregues. Nunca pede permissão.
+    func clearAccountNotifications() async {
+        // Antes de qualquer espera: uma poda que esteja a caminho já enxerga o fim da conta.
+        Self.accountClearCount += 1
+        let reminderIDs = await center.listPendingRequests()
+            .map(\.identifier)
+            .filter { Self.isReminderIdentifier($0) }
+        if !reminderIDs.isEmpty {
+            center.removePending(identifiers: reminderIDs)
+        }
+        center.clearDelivered()
+    }
+
+    /// Reconhece o identificador montado por `requestIdentifier(for:)`.
+    nonisolated static func isReminderIdentifier(_ identifier: String) -> Bool {
+        identifier.hasPrefix(identifierPrefix) && identifier.hasSuffix(identifierSuffix)
+    }
+
+    // MARK: - Lembretes antigos (A15)
+
+    /// Troca o título dos lembretes de recado já pendentes que ainda levam trecho do recado
+    /// (agendados pela versão antiga) pelo título genérico, mantendo identificador, gatilho,
+    /// corpo, som, categoria, nível e `userInfo`. Chamada no lançamento do app. Nunca pede
+    /// permissão.
+    ///
+    /// Os adiados (gatilho por intervalo, até 20 min) ficam de fora de propósito: recriar o
+    /// gatilho reiniciaria a contagem.
+    func rewritePendingReminderTitles() async {
+        let pending = await center.listPendingRequests()
+        for request in pending {
+            guard Self.isReminderIdentifier(request.identifier),
+                  let trigger = request.trigger as? UNCalendarNotificationTrigger else { continue }
+            let oldTitle = request.content.title
+            let author = request.content.userInfo[Self.userInfoAuthorNameKey] as? String
+            let genericTitle = FMCopy.muralReminderNotificationTitle(autor: author)
+            guard oldTitle != genericTitle else { continue }
+
+            // Relê antes de regravar: no lançamento, a limpeza da conta, o cancelamento e a
+            // reconciliação rodam junto, e regravar o pedido lido antes ressuscitaria um
+            // lembrete tirado ou voltaria ao horário antigo. Entre esta releitura e o
+            // agendamento não há outro `await`.
+            let current = await center.listPendingRequests()
+            guard let fresh = current.first(where: { $0.identifier == request.identifier }),
+                  let freshTrigger = fresh.trigger as? UNCalendarNotificationTrigger,
+                  freshTrigger.dateComponents == trigger.dateComponents,
+                  fresh.content.title == oldTitle,
+                  let content = fresh.content.mutableCopy() as? UNMutableNotificationContent else { continue }
+            content.title = genericTitle
+            let replacement = UNNotificationRequest(
+                identifier: fresh.identifier,
+                content: content,
+                trigger: freshTrigger
+            )
+            do {
+                try await center.scheduleRequest(replacement)
+            } catch {
+                // Registrar e seguir — nenhum caminho de notificação derruba o app.
+            }
+        }
     }
 
     // MARK: - Resposta de ação (adiar)
@@ -304,9 +443,11 @@ final class RecadoReminderScheduler {
     /// qualquer outro identificador — inclusive o de toque padrão do sistema e um
     /// identificador forjado por um build alterado (T-02-89) — é ignorado sem agendar
     /// nem remover nada. Adiar reagenda sob o **mesmo** identificador, com disparo por
-    /// intervalo a partir de AGORA (nunca do disparo original), preservando o título
-    /// recebido e trocando o corpo pela variante de adiado; a categoria continua a
-    /// mesma, então adiar de novo continua possível — cada vez a partir de agora.
+    /// intervalo a partir de AGORA (nunca do disparo original), montando o título genérico de
+    /// novo a partir do nome do autor (o título entregue não é reaproveitado: ele pode ser de
+    /// um lembrete antigo com trecho do recado) e trocando o corpo pela variante de adiado;
+    /// a categoria continua a mesma, então adiar de novo continua possível — cada vez a
+    /// partir de agora.
     ///
     /// Recebe pedaços primitivos (e não `UNNotificationResponse`) de propósito: uma
     /// resposta real não é construível em teste unitário, e o delegate de app extrai
@@ -314,7 +455,7 @@ final class RecadoReminderScheduler {
     func handleActionResponse(
         actionIdentifier: String,
         requestIdentifier: String,
-        title: String,
+        authorName: String?,
         recadoID: String?,
         eventAtSeconds: TimeInterval?
     ) async {
@@ -324,7 +465,7 @@ final class RecadoReminderScheduler {
         guard let recadoID, let eventAtSeconds else { return }
 
         let content = UNMutableNotificationContent()
-        content.title = title
+        content.title = FMCopy.muralReminderNotificationTitle(autor: authorName)
         content.body = FMCopy.muralReminderSnoozedNotificationBody(
             eventAt: Date(timeIntervalSince1970: eventAtSeconds)
         )
@@ -335,6 +476,7 @@ final class RecadoReminderScheduler {
             Self.userInfoRecadoIDKey: recadoID,
             Self.userInfoEventAtKey: eventAtSeconds,
         ]
+        if let authorName { content.userInfo[Self.userInfoAuthorNameKey] = authorName }
 
         let trigger = UNTimeIntervalNotificationTrigger(
             timeInterval: TimeInterval(minutes) * 60,
@@ -380,10 +522,7 @@ final class RecadoReminderScheduler {
         identifier: String
     ) async {
         let content = UNMutableNotificationContent()
-        content.title = FMCopy.muralReminderNotificationTitle(
-            text: recado.text,
-            autor: recado.authorDisplayName
-        )
+        content.title = FMCopy.muralReminderNotificationTitle(autor: recado.authorDisplayName)
         content.body = FMCopy.muralReminderNotificationBody(eventAt: eventAt, offset: offset)
         content.sound = .default
         content.categoryIdentifier = Self.categoryIdentifier
@@ -392,6 +531,7 @@ final class RecadoReminderScheduler {
             Self.userInfoRecadoIDKey: recado.id.uuidString,
             Self.userInfoEventAtKey: eventAt.timeIntervalSince1970,
         ]
+        if let authorName = recado.authorDisplayName { content.userInfo[Self.userInfoAuthorNameKey] = authorName }
 
         let components = Calendar.current.dateComponents(
             [.year, .month, .day, .hour, .minute, .second],

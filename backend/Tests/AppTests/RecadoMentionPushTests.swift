@@ -153,7 +153,8 @@ final class RecadoMentionPushTests: XCTestCase {
             let sent = await fakeClient.sentNotifications
             XCTAssertEqual(sent.count, 3)
             XCTAssertTrue(sent.allSatisfy { $0.title == "Você foi mencionado" })
-            XCTAssertTrue(sent.allSatisfy { $0.body.contains("reunião hoje") })
+            XCTAssertTrue(sent.allSatisfy { $0.body == "Admin marcou você num recado" })
+            XCTAssertFalse(sent.contains { $0.body.contains("reunião") }, "nada do recado vai para a tela bloqueada")
         }
     }
 
@@ -315,47 +316,31 @@ final class RecadoMentionPushTests: XCTestCase {
             let sent = await patchClient.sentNotifications
             XCTAssertEqual(sent.count, 1, "só a pessoa acrescentada nesta edição recebe push")
             XCTAssertEqual(sent.first?.token, "device-\(addedMember.userID)")
+            XCTAssertEqual(sent.first?.body, "Admin marcou você num recado")
+            XCTAssertFalse(sent.first?.body.contains("editado") ?? true)
         }
     }
 
-    func testPreviewUsesPhotoPlaceholderWhenNoTextAndTruncatesLongText() async throws {
+    func testRecadoMentionPushNeverCarriesRecadoText() async throws {
         try await TestSupport.withApp { app in
-            let noTextClient = FakePushClient()
-            app.pushService = PushService(client: noTextClient)
-
+            let fakeClient = FakePushClient()
+            app.pushService = PushService(client: fakeClient)
             let (_, members) = try await TestSupport.makeHouseholdWithMembers(app: app, count: 2)
             let admin = members[0]
             let adult = members[1]
-            try await Self.registerDevice(app: app, bearer: adult.token, apnsToken: "preview-token")
+            try await Self.registerDevice(app: app, bearer: adult.token, apnsToken: "generic-recado-token")
 
-            let posted = try await Self.postRecado(
-                app: app, bearer: admin.token, text: nil, mentionedUserIDs: [adult.userID]
-            )
-            XCTAssertEqual(posted.status, .created)
+            let sensitive = "Resultado da biópsia da vó saiu, me liga " + String(repeating: "a", count: 200)
+            for text in [nil, sensitive] as [String?] {
+                let posted = try await Self.postRecado(app: app, bearer: admin.token, text: text, mentionedUserIDs: [adult.userID])
+                XCTAssertEqual(posted.status, .created)
+            }
 
-            let sentWithoutText = await noTextClient.sentNotifications
-            XCTAssertEqual(sentWithoutText.count, 1)
-            XCTAssertTrue(
-                sentWithoutText.first?.body.contains("uma foto") == true,
-                "sem texto, a prévia do push é sempre \"uma foto\""
-            )
-
-            let longTextClient = FakePushClient()
-            app.pushService = PushService(client: longTextClient)
-
-            let longText = String(repeating: "a", count: 200)
-            let posted2 = try await Self.postRecado(
-                app: app, bearer: admin.token, text: longText, mentionedUserIDs: [adult.userID]
-            )
-            XCTAssertEqual(posted2.status, .created)
-
-            let sentWithLongText = await longTextClient.sentNotifications
-            XCTAssertEqual(sentWithLongText.count, 1)
-            let body = try XCTUnwrap(sentWithLongText.first?.body)
-            XCTAssertTrue(body.contains(String(repeating: "a", count: 80)), "os primeiros ~80 caracteres aparecem")
-            XCTAssertFalse(
-                body.contains(String(repeating: "a", count: 81)), "o texto é truncado, não aparece por completo"
-            )
+            let sent = await fakeClient.sentNotifications
+            XCTAssertEqual(sent.count, 2)
+            XCTAssertTrue(sent.allSatisfy { $0.title == "Você foi mencionado" })
+            XCTAssertTrue(sent.allSatisfy { $0.body == "Admin marcou você num recado" }, "com ou sem texto, o corpo é o mesmo")
+            XCTAssertFalse(sent.contains { $0.body.contains("biópsia") || $0.body.contains("uma foto") })
         }
     }
 
@@ -389,11 +374,12 @@ final class RecadoMentionPushTests: XCTestCase {
                 sent.allSatisfy { $0.body.contains("marcou você num comentário") },
                 "o corpo usa o contrato de comentário, não o de recado"
             )
-            XCTAssertTrue(sent.allSatisfy { $0.body.contains("isso aqui é pra vocês verem") })
+            XCTAssertTrue(sent.allSatisfy { $0.body == "Admin marcou você num comentário" })
+            XCTAssertFalse(sent.contains { $0.body.contains("vocês verem") })
         }
     }
 
-    func testCommentMentionPreviewTruncatesAtEightyCharacters() async throws {
+    func testCommentMentionPushNeverCarriesCommentText() async throws {
         try await TestSupport.withApp { app in
             let fakeClient = FakePushClient()
             app.pushService = PushService(client: fakeClient)
@@ -401,22 +387,21 @@ final class RecadoMentionPushTests: XCTestCase {
             let (_, members) = try await TestSupport.makeHouseholdWithMembers(app: app, count: 2)
             let admin = members[0]
             let adult = members[1]
-            try await Self.registerDevice(app: app, bearer: adult.token, apnsToken: "preview-comment-token")
+            try await Self.registerDevice(app: app, bearer: adult.token, apnsToken: "generic-comment-token")
 
             let posted = try await Self.postRecado(app: app, bearer: admin.token, text: "recado")
             let recadoID = try XCTUnwrap(posted.dto?.id)
 
-            let longText = String(repeating: "b", count: 200)
+            let sensitive = "Exame do Carlos às 15h" + String(repeating: "b", count: 200)
             let commented = try await Self.postComment(
-                app: app, bearer: admin.token, recadoID: recadoID, text: longText, mentionedUserIDs: [adult.userID]
+                app: app, bearer: admin.token, recadoID: recadoID, text: sensitive, mentionedUserIDs: [adult.userID]
             )
             XCTAssertEqual(commented.status, .created)
 
             let sent = await fakeClient.sentNotifications
             XCTAssertEqual(sent.count, 1)
-            let body = try XCTUnwrap(sent.first?.body)
-            XCTAssertTrue(body.contains(String(repeating: "b", count: 80)), "a prévia mostra os primeiros ~80 caracteres")
-            XCTAssertFalse(body.contains(String(repeating: "b", count: 81)), "a prévia é truncada, não aparece por completo")
+            XCTAssertEqual(sent.first?.body, "Admin marcou você num comentário")
+            XCTAssertFalse(sent.contains { $0.body.contains("Exame") })
         }
     }
 

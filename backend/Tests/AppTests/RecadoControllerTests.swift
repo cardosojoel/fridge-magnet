@@ -104,6 +104,50 @@ final class RecadoControllerTests: XCTestCase {
         return (capturedStatus, capturedDTO, capturedError)
     }
 
+    /// PATCH com corpo JSON LITERAL — "chave ausente" e "chave nula" só existem no fio; montar
+    /// o tipo em Swift provaria o encode, não o contrato que o cliente real fala (A11).
+    private static func patchRecadoRawJSON(
+        app: Application,
+        bearer: String,
+        recadoID: UUID,
+        json: String
+    ) async throws -> (status: HTTPStatus, dto: RecadoDTO?, error: APIErrorResponse?) {
+        var capturedStatus: HTTPStatus = .internalServerError
+        var capturedDTO: RecadoDTO?
+        var capturedError: APIErrorResponse?
+        try await app.testable().test(
+            .PATCH, "/api/v1/recados/\(recadoID.uuidString)",
+            beforeRequest: { (req: inout XCTHTTPRequest) async throws in
+                req.headers.bearerAuthorization = BearerAuthorization(token: bearer)
+                req.headers.contentType = .json
+                req.body = ByteBuffer(string: json)
+            },
+            afterResponse: { (res: XCTHTTPResponse) async throws in
+                capturedStatus = res.status
+                if res.status == .ok {
+                    capturedDTO = try res.content.decode(RecadoDTO.self)
+                } else {
+                    capturedError = try? res.content.decode(APIErrorResponse.self)
+                }
+            }
+        )
+        return (capturedStatus, capturedDTO, capturedError)
+    }
+
+    /// O próprio membro sai da casa pela rota de auto-serviço — é como a família real gera
+    /// uma menção a quem já não é membro.
+    private static func leaveHousehold(app: Application, bearer: String) async throws {
+        try await app.testable().test(
+            .DELETE, "/api/v1/households/current/membership",
+            beforeRequest: { (req: inout XCTHTTPRequest) async throws in
+                req.headers.bearerAuthorization = BearerAuthorization(token: bearer)
+            },
+            afterResponse: { (res: XCTHTTPResponse) async throws in
+                XCTAssertEqual(res.status, .noContent)
+            }
+        )
+    }
+
     private static func deleteRecado(
         app: Application,
         bearer: String,
@@ -645,6 +689,105 @@ final class RecadoControllerTests: XCTestCase {
         }
     }
 
+    func testPatchWithoutMentionKeyOrWithNullPreservesMentions() async throws {
+        try await TestSupport.withApp { app in
+            let (household, members) = try await TestSupport.makeHouseholdWithMembers(app: app, count: 3)
+            let admin = members[0]
+            let marked = [members[1].userID, members[2].userID]
+            let posted = try await Self.postRecado(
+                app: app, bearer: admin.token, text: "reunião às 19h", mentionedUserIDs: marked
+            )
+            let recadoID = try XCTUnwrap(posted.dto?.id)
+
+            for json in [
+                #"{"text":"reunião às 19h30"}"#,
+                #"{"text":"reunião às 19h45","mentionedUserIDs":null}"#,
+            ] {
+                let patched = try await Self.patchRecadoRawJSON(app: app, bearer: admin.token, recadoID: recadoID, json: json)
+                XCTAssertEqual(patched.status, .ok)
+                let dto = try XCTUnwrap(patched.dto)
+                XCTAssertEqual(
+                    Set(dto.mentions.map(\.userID)), Set(marked),
+                    "corpo que não fala de menção preserva as marcações: \(json)"
+                )
+            }
+            let count = try await Self.countMentionRows(app: app, householdID: household.id, recadoID: recadoID)
+            XCTAssertEqual(count, 2, "nenhuma linha de menção foi apagada")
+        }
+    }
+
+    func testPatchWithExplicitEmptyMentionListClearsMentions() async throws {
+        try await TestSupport.withApp { app in
+            let (household, members) = try await TestSupport.makeHouseholdWithMembers(app: app, count: 2)
+            let admin = members[0]
+            let posted = try await Self.postRecado(
+                app: app, bearer: admin.token, text: "com marcação", mentionedUserIDs: [members[1].userID]
+            )
+            let recadoID = try XCTUnwrap(posted.dto?.id)
+
+            let patched = try await Self.patchRecadoRawJSON(
+                app: app, bearer: admin.token, recadoID: recadoID,
+                json: #"{"text":"sem marcação","mentionedUserIDs":[]}"#
+            )
+
+            XCTAssertEqual(patched.status, .ok)
+            XCTAssertEqual(patched.dto?.mentions.isEmpty, true, "lista vazia explícita tira todas as marcações")
+            let count = try await Self.countMentionRows(app: app, householdID: household.id, recadoID: recadoID)
+            XCTAssertEqual(count, 0)
+        }
+    }
+
+    func testPatchResendingMentionOfFormerMemberIsAcceptedAndKeepsTheRow() async throws {
+        try await TestSupport.withApp { app in
+            let (household, members) = try await TestSupport.makeHouseholdWithMembers(app: app, count: 3)
+            let admin = members[0]
+            let stays = members[1]
+            let leaves = members[2]
+            let posted = try await Self.postRecado(
+                app: app, bearer: admin.token, text: "reunião na escola",
+                mentionedUserIDs: [stays.userID, leaves.userID]
+            )
+            let recadoID = try XCTUnwrap(posted.dto?.id)
+            try await Self.leaveHousehold(app: app, bearer: leaves.token)
+
+            // O que o compose de edição manda quando a pessoa mexe em outra coisa do seletor:
+            // o conjunto que já estava, inclusive quem saiu da casa.
+            let patched = try await Self.patchRecado(
+                app: app, bearer: admin.token, recadoID: recadoID, text: "reunião na escola às 18h",
+                mentionedUserIDs: [stays.userID, leaves.userID]
+            )
+
+            XCTAssertEqual(patched.status, .ok, "reenviar uma marcação que já existia nunca é recusado")
+            let dto = try XCTUnwrap(patched.dto)
+            XCTAssertEqual(Set(dto.mentions.map(\.userID)), Set([stays.userID, leaves.userID]))
+            let count = try await Self.countMentionRows(app: app, householdID: household.id, recadoID: recadoID)
+            XCTAssertEqual(count, 2)
+        }
+    }
+
+    func testPatchAddingNonMemberIsRejectedAndChangesNothing() async throws {
+        try await TestSupport.withApp { app in
+            let (household, members) = try await TestSupport.makeHouseholdWithMembers(app: app, count: 2)
+            let admin = members[0]
+            let posted = try await Self.postRecado(
+                app: app, bearer: admin.token, text: "original", mentionedUserIDs: [members[1].userID]
+            )
+            let recadoID = try XCTUnwrap(posted.dto?.id)
+
+            let patched = try await Self.patchRecado(
+                app: app, bearer: admin.token, recadoID: recadoID, text: "não deveria gravar",
+                mentionedUserIDs: [members[1].userID, UUID()]
+            )
+
+            XCTAssertEqual(patched.status, .unprocessableEntity)
+            XCTAssertEqual(patched.error?.code, .notHouseholdMember)
+            let count = try await Self.countMentionRows(app: app, householdID: household.id, recadoID: recadoID)
+            XCTAssertEqual(count, 1, "a marcação existente continua")
+            let feed = try await Self.getFeed(app: app, bearer: admin.token)
+            XCTAssertEqual(feed.page?.items.first { $0.id == recadoID }?.text, "original", "nem o texto foi gravado")
+        }
+    }
+
     func testRejectedMentionLeavesNoRecadoRow() async throws {
         try await TestSupport.withApp { app in
             let (_, members) = try await TestSupport.makeHouseholdWithMembers(app: app, count: 1)
@@ -720,6 +863,22 @@ final class RecadoControllerTests: XCTestCase {
 
             let count = try await Self.countReactionRows(app: app, householdID: household.id, recadoID: recadoID)
             XCTAssertEqual(count, 0, "um valor fora do conjunto fechado nunca grava nenhuma linha")
+        }
+    }
+
+    func testUnknownSentinelReactionKindIsRejectedWithoutWritingRow() async throws {
+        try await TestSupport.withApp { app in
+            let (household, members) = try await TestSupport.makeHouseholdWithMembers(app: app, count: 1)
+            let admin = members[0]
+            let posted = try await Self.postRecado(app: app, bearer: admin.token, text: "recado")
+            let recadoID = try XCTUnwrap(posted.dto?.id)
+
+            let reacted = try await Self.putReaction(
+                app: app, bearer: admin.token, recadoID: recadoID, rawBody: ["kind": "_unknown"]
+            )
+            XCTAssertEqual(reacted.status, .badRequest)
+            let count = try await Self.countReactionRows(app: app, householdID: household.id, recadoID: recadoID)
+            XCTAssertEqual(count, 0, "o sentinela de leitura nunca vira escrita")
         }
     }
 

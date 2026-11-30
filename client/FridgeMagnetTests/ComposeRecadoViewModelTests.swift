@@ -43,6 +43,8 @@ private struct ComposeStubTransport: APIClientTransport {
     enum PresignOutcome {
         case success(objectKeyPrefix: String = "key")
         case apiError(APIErrorCode, status: Int)
+        /// Devolve no máximo `maxUploads` links, mesmo que o pedido tenha mais fotos (A13).
+        case truncated(maxUploads: Int)
     }
 
     /// Resposta simulada de `POST .../photos/confirm` — por padrão devolve um `ConfirmedPhotoDTO`
@@ -97,6 +99,17 @@ private struct ComposeStubTransport: APIClientTransport {
         case .apiError(let code, let status):
             let data = try ServerWire.encoder.encode(APIErrorResponse(code: code, message: "erro de teste"))
             return (data, HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)
+        case .truncated(let maxUploads):
+            let body = try JSONDecoder().decode(PresignPhotoUploadRequest.self, from: request.httpBody ?? Data())
+            let uploads = body.slots.indices.prefix(maxUploads).map { index in
+                PresignedPhotoUploadDTO(
+                    objectKey: "key-\(index)",
+                    uploadURL: URL(string: "https://storage.example.com/key-\(index)")!,
+                    expiresAt: Date().addingTimeInterval(600)
+                )
+            }
+            let data = try ServerWire.encoder.encode(PresignPhotoUploadResponse(uploads: uploads))
+            return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         }
     }
 
@@ -171,6 +184,96 @@ private actor ComposeGatedTransport: APIClientTransport {
         await waitUntilReleased()
         let data = try ServerWire.encoder.encode(recado)
         return (data, HTTPURLResponse(url: request.url!, statusCode: 201, httpVersion: nil, headerFields: nil)!)
+    }
+
+    func release() {
+        released = true
+        continuation?.resume()
+        continuation = nil
+    }
+
+    private func waitUntilReleased() async {
+        if released { return }
+        isWaiting = true
+        await withCheckedContinuation { continuation in
+            self.continuation = continuation
+        }
+    }
+}
+
+/// Segura o N-ésimo pedido de links de foto ou o N-ésimo confirm até `release()` (A13).
+/// Prova que, com uma retentativa por foto em voo (esperando o link ou o confirm), o botão
+/// de enviar não manda a mesma foto de novo nem fecha a tela. Use um portão por teste.
+private actor ComposePhotoGateTransport: APIClientTransport {
+    /// Como o N-ésimo confirm falha (A13, Task 3): servidor fora (500 sem corpo, motivo
+    /// desconhecido, então a foto pode já ter sido gravada) ou "a foto não chegou".
+    enum ConfirmFailure: Sendable {
+        case serverDown
+        case notUploaded
+    }
+
+    private let recado: RecadoDTO
+    private let gatedPresignCall: Int?
+    private let gatedConfirmCall: Int?
+    private let confirmFailures: [Int: ConfirmFailure]
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var released = false
+    private(set) var isWaiting = false
+    private(set) var presignCount = 0
+    private(set) var confirmCount = 0
+    private(set) var createCount = 0
+    /// Chaves de cada corpo de confirm, na ordem das chamadas.
+    private(set) var confirmedKeyBatches: [[String]] = []
+
+    init(
+        recado: RecadoDTO, gatedPresignCall: Int? = nil, gatedConfirmCall: Int? = nil,
+        confirmFailures: [Int: ConfirmFailure] = [:]
+    ) {
+        self.recado = recado
+        self.gatedPresignCall = gatedPresignCall
+        self.gatedConfirmCall = gatedConfirmCall
+        self.confirmFailures = confirmFailures
+    }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let url = request.url!
+        if url.path.hasSuffix("/photos/presign") {
+            presignCount += 1
+            if presignCount == gatedPresignCall { await waitUntilReleased() }
+            let body = try JSONDecoder().decode(PresignPhotoUploadRequest.self, from: request.httpBody ?? Data())
+            let uploads = body.slots.indices.map { index in
+                PresignedPhotoUploadDTO(
+                    objectKey: "key-\(index)",
+                    uploadURL: URL(string: "https://storage.example.com/key-\(index)")!,
+                    expiresAt: Date().addingTimeInterval(600)
+                )
+            }
+            let data = try ServerWire.encoder.encode(PresignPhotoUploadResponse(uploads: uploads))
+            return (data, HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        if url.path.hasSuffix("/photos/confirm") {
+            confirmCount += 1
+            let decoder = JSONDecoder()
+            decoder.dateDecodingStrategy = .iso8601
+            let body = try decoder.decode(ConfirmPhotoUploadRequest.self, from: request.httpBody ?? Data())
+            confirmedKeyBatches.append(body.photos.map(\.objectKey))
+            if confirmCount == gatedConfirmCall { await waitUntilReleased() }
+            switch confirmFailures[confirmCount] {
+            case .serverDown:
+                return (Data(), HTTPURLResponse(url: url, statusCode: 500, httpVersion: nil, headerFields: nil)!)
+            case .notUploaded:
+                let data = try ServerWire.encoder.encode(APIErrorResponse(code: .photoNotUploaded, message: "erro de teste"))
+                return (data, HTTPURLResponse(url: url, statusCode: 409, httpVersion: nil, headerFields: nil)!)
+            case nil:
+                break
+            }
+            let dtos = body.photos.enumerated().map { index, item in
+                ConfirmedPhotoDTO(id: UUID(), position: index, capturedAt: item.capturedAt ?? Date())
+            }
+            return (try ServerWire.encoder.encode(dtos), HTTPURLResponse(url: url, statusCode: 201, httpVersion: nil, headerFields: nil)!)
+        }
+        if url.path.hasSuffix("/api/v1/recados") { createCount += 1 }
+        return (try ServerWire.encoder.encode(recado), HTTPURLResponse(url: url, statusCode: 201, httpVersion: nil, headerFields: nil)!)
     }
 
     func release() {
@@ -274,7 +377,7 @@ final class ComposeRecadoViewModelTests: XCTestCase {
         XCTAssertFalse(sut.canSubmit, "canSubmit falso (formulário desabilitado) durante o envio")
 
         await gated.release()
-        await submitTask.value
+        _ = await submitTask.value
         XCTAssertFalse(sut.isSubmitting)
     }
 
@@ -350,8 +453,8 @@ final class ComposeRecadoViewModelTests: XCTestCase {
         }
         await Task.yield()
         await gated.release()
-        await task1.value
-        await task2.value
+        _ = await task1.value
+        _ = await task2.value
 
         let callCount = await gated.callCount
         XCTAssertEqual(callCount, 1, "submit() concorrente dispara exatamente uma chamada de rede")
@@ -448,7 +551,7 @@ final class ComposeRecadoViewModelTests: XCTestCase {
         XCTAssertTrue(sut.canSubmit, "texto vazio, mas 1 foto em uploaded já satisfaz a regra texto-ou-foto (D-01)")
     }
 
-    func testCanSubmitFalseWithEmptyTextWhenAllPhotosFailed() async {
+    func testCanSubmitStaysTrueAfterPublishEvenWhenEveryPhotoFailed() async {
         let recorder = CallRecorder()
         let created = makeRecado(text: "")
         let transport = ComposeStubTransport(outcome: .success(created, status: 201), recorder: recorder)
@@ -465,7 +568,8 @@ final class ComposeRecadoViewModelTests: XCTestCase {
         await sut.submit { _ in }
 
         XCTAssertEqual(sut.stagedPhotos.first?.uploadState, .failed)
-        XCTAssertFalse(sut.canSubmit, "texto vazio e a única foto falhou — nada satisfaz a regra texto-ou-foto")
+        XCTAssertTrue(sut.canSubmit, "recado só de foto já publicado: o botão reenvia a foto — antes travava e só restava cancelar com um cartão vazio no mural (A13)")
+        XCTAssertEqual(sut.submitLabel, FMCopy.muralComposeRetryPhotosCTA)
     }
 
     // MARK: submit() com fotos — ordem e chamadas por rota (plano 02-06 Task 1)
@@ -885,6 +989,68 @@ final class ComposeRecadoViewModelTests: XCTestCase {
         XCTAssertEqual(sut.selectedMentions.map(\.userID), mentions.map(\.userID), "a seleção de menção não se perde junto com o erro")
     }
 
+    // MARK: Menções na edição (A11)
+
+    private let ana = MentionDTO(userID: UUID(), displayName: "Ana")
+    private let bruno = MentionDTO(userID: UUID(), displayName: "Bruno")
+
+    func testEditModeOpensWithExistingMentionsPreselectedAndUntouched() {
+        let transport = ComposeStubTransport(outcome: .failure(status: 500))
+        let sut = ComposeRecadoViewModel(
+            mode: .editing(recadoID: UUID()), initialText: "Reunião", initialMentions: [ana, bruno],
+            apiClient: APIClient(transport: transport, baseURL: url())
+        )
+
+        XCTAssertEqual(sut.selectedMentions.map(\.userID), [ana.userID, bruno.userID], "o compose de edição abre com as marcações do recado")
+        XCTAssertFalse(sut.mentionsTouched, "pré-carga não é mexer")
+    }
+
+    func testEditSaveWithUntouchedMentionsOmitsMentionKey() async throws {
+        let recorder = CallRecorder()
+        let transport = ComposeStubTransport(outcome: .success(makeRecado(), status: 200), recorder: recorder)
+        let sut = ComposeRecadoViewModel(
+            mode: .editing(recadoID: UUID()), initialText: "Reunião às 19h", initialMentions: [ana, bruno],
+            apiClient: APIClient(transport: transport, baseURL: url())
+        )
+        sut.text = "Reunião às 19h30"
+
+        await sut.submit { _ in }
+
+        let json = try await recordedBodyJSON(recorder)
+        XCTAssertFalse(json.keys.contains("mentionedUserIDs"), "sem mexer, o corpo não fala de menção — o servidor preserva")
+    }
+
+    func testEditSaveAfterChangingMentionsSendsTheWholeNewSet() async throws {
+        let recorder = CallRecorder()
+        let transport = ComposeStubTransport(outcome: .success(makeRecado(), status: 200), recorder: recorder)
+        let sut = ComposeRecadoViewModel(
+            mode: .editing(recadoID: UUID()), initialText: "Reunião", initialMentions: [ana, bruno],
+            apiClient: APIClient(transport: transport, baseURL: url())
+        )
+
+        sut.setMentions([ana])
+        await sut.submit { _ in }
+
+        XCTAssertTrue(sut.mentionsTouched)
+        let json = try await recordedBodyJSON(recorder)
+        XCTAssertEqual(json["mentionedUserIDs"] as? [String], [ana.userID.uuidString], "mexeu: vai o conjunto novo inteiro")
+    }
+
+    func testEditSaveAfterRemovingEveryMentionSendsEmptyList() async throws {
+        let recorder = CallRecorder()
+        let transport = ComposeStubTransport(outcome: .success(makeRecado(), status: 200), recorder: recorder)
+        let sut = ComposeRecadoViewModel(
+            mode: .editing(recadoID: UUID()), initialText: "Reunião", initialMentions: [ana],
+            apiClient: APIClient(transport: transport, baseURL: url())
+        )
+
+        sut.setMentions([])
+        await sut.submit { _ in }
+
+        let json = try await recordedBodyJSON(recorder)
+        XCTAssertEqual(json["mentionedUserIDs"] as? [String], [], "tirar todas é lista vazia explícita, nunca chave ausente")
+    }
+
     // MARK: Lembrete (plano 02-15, D-16)
 
     /// O JSON cru do corpo gravado — os casos de edição precisam distinguir "as chaves
@@ -955,12 +1121,23 @@ final class ComposeRecadoViewModelTests: XCTestCase {
         // Evento daqui a 1 min com antecedência de 1 dia: o disparo calculado já passou.
         sut.setReminder(eventAt: Date().addingTimeInterval(60), remindOffsetSeconds: 86_400)
 
+        sut.addPhotos([makeInput()])
+        let mentionID = UUID()
+        sut.setMentions([MentionDTO(userID: mentionID, displayName: "Ana")])
+
         var completed = false
-        await sut.submit { _ in completed = true }
+        var closeCount = 0
+        let outcome = await sut.submit(onSuccess: { _ in completed = true }, closeCompose: { closeCount += 1 })
 
         let callCount = await recorder.callCount
+        XCTAssertEqual(outcome, .blockedByReminder)
         XCTAssertEqual(callCount, 0, "nenhuma chamada de rede acontece")
-        XCTAssertFalse(completed, "a tela continua aberta — o sucesso nunca dispara")
+        XCTAssertEqual(closeCount, 0, "a tela continua aberta — antes ela fechava sozinha e jogava o recado fora (A12)")
+        XCTAssertFalse(completed, "o sucesso nunca dispara")
+        XCTAssertEqual(sut.text, "Consulta", "o texto nunca se perde")
+        XCTAssertEqual(sut.stagedPhotos.count, 1, "a foto anexada continua na tela")
+        XCTAssertEqual(sut.stagedPhotos.first?.uploadState, .pending, "e nada foi enviado")
+        XCTAssertEqual(sut.selectedMentions.map(\.userID), [mentionID], "a marcação continua")
         XCTAssertEqual(sut.reminderInvalidHint, FMCopy.muralComposeReminderInvalidHint, "a dica inline aparece")
         XCTAssertNil(sut.errorMessage, "a dica é orientação sob a linha de lembrete, não o erro genérico do rodapé")
     }
@@ -1099,6 +1276,499 @@ final class ComposeRecadoViewModelTests: XCTestCase {
         await authorizedSut.refreshNotificationAuthorizationState()
         XCTAssertFalse(authorizedSut.isNotificationsDenied)
     }
+
+    // MARK: Fechamento da tela (A12)
+
+    func testPublishWithoutPhotosClosesComposeExactlyOnce() async {
+        let created = makeRecado(text: "Fecha")
+        let transport = ComposeStubTransport(outcome: .success(created, status: 201))
+        let sut = ComposeRecadoViewModel(mode: .new, apiClient: APIClient(transport: transport, baseURL: url()))
+        sut.text = "Fecha"
+        var closeCount = 0
+        var completed: [UUID] = []
+
+        let outcome = await sut.submit(onSuccess: { completed.append($0.id) }, closeCompose: { closeCount += 1 })
+
+        XCTAssertEqual(outcome, .published)
+        XCTAssertEqual(closeCount, 1, "publicado e sem foto pendente: a tela fecha uma vez")
+        XCTAssertEqual(completed, [created.id])
+    }
+
+    func testPublishFailureNeverClosesCompose() async {
+        var closeCount = 0
+        let failing = ComposeStubTransport(outcome: .failure(status: 500))
+        let newSut = ComposeRecadoViewModel(mode: .new, apiClient: APIClient(transport: failing, baseURL: url()))
+        newSut.text = "Não pode sumir"
+        let newOutcome = await newSut.submit(onSuccess: { _ in }, closeCompose: { closeCount += 1 })
+
+        let notAuthor = ComposeStubTransport(outcome: .apiError(.notAuthor, status: 403))
+        let editSut = ComposeRecadoViewModel(
+            mode: .editing(recadoID: UUID()), initialText: "Editando",
+            apiClient: APIClient(transport: notAuthor, baseURL: url())
+        )
+        let editOutcome = await editSut.submit(onSuccess: { _ in }, closeCompose: { closeCount += 1 })
+
+        XCTAssertEqual(newOutcome, .failed)
+        XCTAssertEqual(editOutcome, .failed)
+        XCTAssertEqual(closeCount, 0, "falha ao publicar ou salvar nunca fecha a tela")
+        XCTAssertEqual(newSut.text, "Não pode sumir")
+    }
+
+    func testPhotoFailureAfterPublishKeepsComposeOpen() async {
+        let created = makeRecado(text: "Com foto")
+        let transport = ComposeStubTransport(outcome: .success(created, status: 201))
+        let uploadTransport = PhotoUploadOutcomeTransport(failingObjectKeys: ["key-0"])
+        let sut = ComposeRecadoViewModel(
+            mode: .new,
+            apiClient: APIClient(transport: transport, baseURL: url()),
+            photoUploadService: PhotoUploadService(transport: uploadTransport)
+        )
+        sut.text = "Com foto"
+        sut.addPhotos([makeInput()])
+        var closeCount = 0
+        var completedCount = 0
+
+        let outcome = await sut.submit(onSuccess: { _ in completedCount += 1 }, closeCompose: { closeCount += 1 })
+
+        XCTAssertEqual(outcome, .publishedWithPhotoFailures)
+        XCTAssertEqual(completedCount, 1, "o recado existe: quem apresentou a tela fica sabendo uma vez")
+        XCTAssertEqual(closeCount, 0, "a foto que falhou continua visível para reenviar")
+        let uploadCount = await uploadTransport.callCount
+        XCTAssertEqual(uploadCount, 1, "o envio da foto foi tentado")
+        XCTAssertEqual(sut.stagedPhotos.first?.uploadState, .failed, "a foto falhou no envio, não ficou pendente")
+    }
+
+    // MARK: Fotos depois de publicado (A13)
+
+    private func makePhotoSut(
+        mode: ComposeRecadoViewModel.Mode = .new,
+        initialText: String = "",
+        transport: some APIClientTransport,
+        uploadTransport: PhotoUploadOutcomeTransport
+    ) -> ComposeRecadoViewModel {
+        ComposeRecadoViewModel(
+            mode: mode,
+            initialText: initialText,
+            apiClient: APIClient(transport: transport, baseURL: url()),
+            photoUploadService: PhotoUploadService(transport: uploadTransport)
+        )
+    }
+
+    func testSecondTapAfterPhotoFailureSendsPhotosToTheSameRecadoAndNeverCreatesAnother() async {
+        let recorder = CallRecorder()
+        let transport = ComposeStubTransport(outcome: .success(makeRecado(text: "Aniversário"), status: 201), recorder: recorder)
+        let sut = makePhotoSut(
+            initialText: "Aniversário", transport: transport,
+            uploadTransport: PhotoUploadOutcomeTransport(failingObjectKeys: ["key-0"], failOnlyOnce: true)
+        )
+        sut.addPhotos([makeInput()])
+        var completedCount = 0
+        var closeCount = 0
+
+        let first = await sut.submit(onSuccess: { _ in completedCount += 1 }, closeCompose: { closeCount += 1 })
+        XCTAssertEqual(first, .publishedWithPhotoFailures)
+        XCTAssertTrue(sut.isRecadoPublished)
+
+        let second = await sut.submit(onSuccess: { _ in completedCount += 1 }, closeCompose: { closeCount += 1 })
+
+        XCTAssertEqual(second, .published)
+        let createCalls = await recorder.count(forSuffix: "/api/v1/recados")
+        let presignCalls = await recorder.count(forSuffix: "/photos/presign")
+        let confirmCalls = await recorder.count(forSuffix: "/photos/confirm")
+        XCTAssertEqual(createCalls, 1, "o segundo toque nunca cria outro recado")
+        XCTAssertEqual(presignCalls, 2, "o segundo toque pede link só para a foto que faltou")
+        XCTAssertEqual(confirmCalls, 1)
+        XCTAssertEqual(sut.stagedPhotos.first?.uploadState, .uploaded(objectKey: "key-0"))
+        XCTAssertEqual(completedCount, 1, "o feed recebe o recado uma vez só — inserir de novo duplicaria o cartão")
+        XCTAssertEqual(closeCount, 1)
+        XCTAssertNil(sut.errorMessage)
+    }
+
+    func testEditSecondTapAfterPhotoFailureNeverPatchesAgainAndIgnoresLaterEdits() async {
+        let recadoID = UUID()
+        let recorder = CallRecorder()
+        let transport = ComposeStubTransport(outcome: .success(makeRecado(id: recadoID, text: "Reunião"), status: 200), recorder: recorder)
+        let sut = makePhotoSut(
+            mode: .editing(recadoID: recadoID), initialText: "Reunião", transport: transport,
+            uploadTransport: PhotoUploadOutcomeTransport(failingObjectKeys: ["key-0"], failOnlyOnce: true)
+        )
+        sut.addPhotos([makeInput()])
+
+        await sut.submit { _ in }
+        sut.text = "Reunião mudada depois de salvar"
+        let second = await sut.submit { _ in }
+
+        XCTAssertEqual(second, .published)
+        let patchCalls = await recorder.count(forSuffix: "/api/v1/recados/\(recadoID.uuidString)")
+        XCTAssertEqual(patchCalls, 1, "o segundo toque só cuida das fotos; o recado não é salvo de novo")
+        let lastPath = await recorder.lastPath
+        XCTAssertEqual(lastPath, "/api/v1/recados/\(recadoID.uuidString)/photos/confirm")
+    }
+
+    func testPresignFailureMarksEveryPendingPhotoFailedInsteadOfSpinning() async {
+        let transport = ComposeStubTransport(
+            outcome: .success(makeRecado(text: "GIF"), status: 201),
+            presignOutcome: .apiError(.validation, status: 400)
+        )
+        let uploadTransport = PhotoUploadOutcomeTransport()
+        let sut = makePhotoSut(initialText: "GIF", transport: transport, uploadTransport: uploadTransport)
+        sut.addPhotos([makeInput(contentType: "image/gif"), makeInput()])
+
+        let outcome = await sut.submit { _ in }
+
+        XCTAssertEqual(outcome, .publishedWithPhotoFailures)
+        XCTAssertEqual(sut.stagedPhotos.map(\.uploadState), [.failed, .failed], "sem link não há envio — nenhuma foto fica girando")
+        XCTAssertEqual(sut.errorMessage, FMCopy.muralComposePhotoUploadPartialFailure)
+        let uploadCallCount = await uploadTransport.callCount
+        XCTAssertEqual(uploadCallCount, 0)
+        XCTAssertTrue(sut.canSubmit, "o botão continua disponível para reenviar")
+    }
+
+    func testPhotoLimitRejectionAlsoMarksPhotosFailed() async {
+        let transport = ComposeStubTransport(
+            outcome: .success(makeRecado(text: "Cheio"), status: 201),
+            presignOutcome: .apiError(.photoLimitExceeded, status: 400)
+        )
+        let sut = makePhotoSut(initialText: "Cheio", transport: transport, uploadTransport: PhotoUploadOutcomeTransport())
+        sut.addPhotos([makeInput()])
+
+        let outcome = await sut.submit { _ in }
+
+        XCTAssertEqual(outcome, .publishedWithPhotoFailures)
+        XCTAssertEqual(sut.stagedPhotos.first?.uploadState, .failed)
+        XCTAssertEqual(sut.errorMessage, FMCopy.muralComposePhotoCapReached, "a mensagem específica do teto continua")
+    }
+
+    func testPresignWithFewerLinksThanPhotosMarksTheLeftoverFailed() async {
+        let transport = ComposeStubTransport(
+            outcome: .success(makeRecado(text: "Três"), status: 201),
+            presignOutcome: .truncated(maxUploads: 2)
+        )
+        let sut = makePhotoSut(initialText: "Três", transport: transport, uploadTransport: PhotoUploadOutcomeTransport())
+        sut.addPhotos([makeInput(), makeInput(), makeInput()])
+
+        let outcome = await sut.submit { _ in }
+
+        XCTAssertEqual(outcome, .publishedWithPhotoFailures)
+        XCTAssertEqual(
+            sut.stagedPhotos.map(\.uploadState),
+            [.uploaded(objectKey: "key-0"), .uploaded(objectKey: "key-1"), .failed],
+            "a foto que ficou sem link vira falha, nunca fica pendente para sempre"
+        )
+        XCTAssertEqual(sut.errorMessage, FMCopy.muralComposePhotoUploadPartialFailure)
+    }
+
+    func testSubmitLabelFollowsPublicationState() async throws {
+        let editing = ComposeRecadoViewModel(
+            mode: .editing(recadoID: UUID()),
+            apiClient: APIClient(transport: ComposeStubTransport(outcome: .failure(status: 500)), baseURL: url())
+        )
+        XCTAssertEqual(editing.submitLabel, FMCopy.muralComposeSubmitCTAEditing)
+
+        let recorder = CallRecorder()
+        let transport = ComposeStubTransport(outcome: .success(makeRecado(text: "Rótulo"), status: 201), recorder: recorder)
+        let sut = makePhotoSut(
+            initialText: "Rótulo", transport: transport,
+            uploadTransport: PhotoUploadOutcomeTransport(failingObjectKeys: ["key-0"])
+        )
+        sut.addPhotos([makeInput()])
+        XCTAssertEqual(sut.submitLabel, FMCopy.muralComposeSubmitCTANew)
+        XCTAssertFalse(sut.isRecadoPublished)
+
+        await sut.submit { _ in }
+        XCTAssertEqual(sut.submitLabel, FMCopy.muralComposeRetryPhotosCTA)
+        XCTAssertEqual(sut.errorMessage, FMCopy.muralComposePhotoUploadPartialFailure)
+
+        let failedID = try XCTUnwrap(sut.stagedPhotos.first?.id)
+        sut.removePhoto(id: failedID)
+        XCTAssertEqual(sut.submitLabel, FMCopy.muralComposeDoneCTA)
+        XCTAssertNil(sut.errorMessage, "\"Concluir\" e a mensagem de falha parcial nunca aparecem juntos")
+
+        var closeCount = 0
+        let outcome = await sut.submit(onSuccess: { _ in }, closeCompose: { closeCount += 1 })
+        XCTAssertEqual(outcome, .published)
+        XCTAssertEqual(closeCount, 1)
+        let createCalls = await recorder.count(forSuffix: "/api/v1/recados")
+        let presignCalls = await recorder.count(forSuffix: "/photos/presign")
+        XCTAssertEqual(createCalls, 1)
+        XCTAssertEqual(presignCalls, 1, "nada sobrou para enviar: concluir não chama a rede")
+    }
+
+    func testPhotoRetryPathSkipsReminderRevalidation() async {
+        let recorder = CallRecorder()
+        let transport = ComposeStubTransport(outcome: .success(makeRecado(text: "Consulta"), status: 201), recorder: recorder)
+        let sut = makePhotoSut(
+            initialText: "Consulta", transport: transport,
+            uploadTransport: PhotoUploadOutcomeTransport(failingObjectKeys: ["key-0"], failOnlyOnce: true)
+        )
+        sut.setReminder(eventAt: Date().addingTimeInterval(86_400), remindOffsetSeconds: 900)
+        sut.addPhotos([makeInput()])
+        await sut.submit { _ in }
+
+        // Depois de publicado, o par passa a cair no passado (o tempo correu ou algo mexeu nele).
+        sut.setReminder(eventAt: Date().addingTimeInterval(60), remindOffsetSeconds: 86_400)
+        let outcome = await sut.submit { _ in }
+
+        XCTAssertEqual(outcome, .published, "o servidor já aceitou o lembrete; reenviar foto não revalida")
+        XCTAssertNil(sut.reminderInvalidHint)
+        let createCalls = await recorder.count(forSuffix: "/api/v1/recados")
+        XCTAssertEqual(createCalls, 1)
+    }
+
+    func testSubmitWhilePerPhotoRetryIsInFlightDoesNothing() async {
+        let gated = ComposePhotoGateTransport(recado: makeRecado(text: "Corrida"), gatedPresignCall: 2)
+        let sut = ComposeRecadoViewModel(
+            mode: .new,
+            apiClient: APIClient(transport: gated, baseURL: url()),
+            photoUploadService: PhotoUploadService(
+                transport: PhotoUploadOutcomeTransport(failingObjectKeys: ["key-0"], failOnlyOnce: true)
+            )
+        )
+        sut.text = "Corrida"
+        sut.addPhotos([makeInput()])
+        await sut.submit { _ in }
+        guard let photoID = sut.stagedPhotos.first?.id, sut.stagedPhotos.first?.uploadState == .failed else {
+            return XCTFail("pré-condição: esperava a foto em failed depois do primeiro envio")
+        }
+
+        let retry = Task { await sut.retryUpload(photoID: photoID) }
+        while await !gated.isWaiting {
+            await Task.yield()
+        }
+
+        XCTAssertEqual(sut.stagedPhotos.first?.uploadState, .uploading, "a retentativa já conta como envio em voo enquanto espera o link")
+        XCTAssertFalse(sut.canSubmit)
+        var closeCount = 0
+        let outcome = await sut.submit(onSuccess: { _ in }, closeCompose: { closeCount += 1 })
+        XCTAssertEqual(outcome, .alreadyInFlight)
+        XCTAssertEqual(closeCount, 0)
+
+        await gated.release()
+        await retry.value
+
+        let presignCount = await gated.presignCount
+        let createCount = await gated.createCount
+        XCTAssertEqual(presignCount, 2, "a mesma foto nunca é pedida duas vezes ao mesmo tempo")
+        XCTAssertEqual(createCount, 1)
+        XCTAssertEqual(sut.stagedPhotos.first?.uploadState, .uploaded(objectKey: "key-0"))
+    }
+
+    func testSubmitWhilePerPhotoRetryConfirmIsInFlightDoesNothing() async {
+        // O primeiro envio falha no PUT, então não há confirm nele: o confirm nº 1 é o da
+        // retentativa, e é esse que fica preso.
+        let gated = ComposePhotoGateTransport(recado: makeRecado(text: "Confirm"), gatedConfirmCall: 1)
+        let sut = ComposeRecadoViewModel(
+            mode: .new,
+            apiClient: APIClient(transport: gated, baseURL: url()),
+            photoUploadService: PhotoUploadService(
+                transport: PhotoUploadOutcomeTransport(failingObjectKeys: ["key-0"], failOnlyOnce: true)
+            )
+        )
+        sut.text = "Confirm"
+        sut.addPhotos([makeInput()])
+        await sut.submit { _ in }
+        guard let photoID = sut.stagedPhotos.first?.id, sut.stagedPhotos.first?.uploadState == .failed else {
+            return XCTFail("pré-condição: esperava a foto em failed depois do primeiro envio")
+        }
+
+        let retry = Task { await sut.retryUpload(photoID: photoID) }
+        while await !gated.isWaiting {
+            await Task.yield()
+        }
+
+        XCTAssertEqual(
+            sut.stagedPhotos.first?.uploadState, .uploading,
+            "os bytes subiram, mas a foto só conta como enviada depois do confirm — antes ela já aparecia enviada e a tela podia fechar com o confirm em voo (A13)"
+        )
+        XCTAssertFalse(sut.canSubmit)
+        XCTAssertFalse(sut.canRemovePhoto(id: photoID), "foto em voo não sai da tela")
+        var closeCount = 0
+        let outcome = await sut.submit(onSuccess: { _ in }, closeCompose: { closeCount += 1 })
+        XCTAssertEqual(outcome, .alreadyInFlight)
+        XCTAssertEqual(closeCount, 0, "a tela nunca fecha com o confirm da retentativa em voo")
+
+        await gated.release()
+        await retry.value
+
+        let confirmCount = await gated.confirmCount
+        let createCount = await gated.createCount
+        XCTAssertEqual(confirmCount, 1)
+        XCTAssertEqual(createCount, 1)
+        XCTAssertEqual(sut.stagedPhotos.first?.uploadState, .uploaded(objectKey: "key-0"))
+        XCTAssertEqual(sut.submitLabel, FMCopy.muralComposeDoneCTA)
+    }
+
+    func testAfterPublishOnlyPendingOrFailedPhotosCanBeRemoved() async throws {
+        let sut = makePhotoSut(
+            initialText: "Duas",
+            transport: ComposeStubTransport(outcome: .success(makeRecado(text: "Duas"), status: 201)),
+            uploadTransport: PhotoUploadOutcomeTransport(failingObjectKeys: ["key-1"])
+        )
+        sut.addPhotos([makeInput(), makeInput()])
+        let draftID = try XCTUnwrap(sut.stagedPhotos.first?.id)
+        XCTAssertTrue(sut.canRemovePhoto(id: draftID), "antes de publicar, toda foto é rascunho e sai")
+
+        await sut.submit { _ in }
+        let uploaded = try XCTUnwrap(sut.stagedPhotos.first)
+        let failed = try XCTUnwrap(sut.stagedPhotos.last)
+        XCTAssertEqual(uploaded.uploadState, .uploaded(objectKey: "key-0"))
+        XCTAssertEqual(failed.uploadState, .failed)
+
+        XCTAssertFalse(sut.canRemovePhoto(id: uploaded.id))
+        sut.removePhoto(id: uploaded.id)
+        XCTAssertEqual(
+            sut.stagedPhotos.map(\.id), [uploaded.id, failed.id],
+            "foto já confirmada continua no recado; tirá-la só da tela faria a pessoa achar que saiu"
+        )
+
+        XCTAssertTrue(sut.canRemovePhoto(id: failed.id))
+        sut.removePhoto(id: failed.id)
+        XCTAssertEqual(sut.stagedPhotos.map(\.id), [uploaded.id])
+        XCTAssertEqual(sut.submitLabel, FMCopy.muralComposeDoneCTA)
+        XCTAssertNil(sut.errorMessage, "não sobrou foto para enviar: a mensagem de falha sai junto")
+    }
+
+    private func makeGatedPhotoSut(
+        _ gated: ComposePhotoGateTransport, uploadTransport: PhotoUploadOutcomeTransport
+    ) -> ComposeRecadoViewModel {
+        let sut = ComposeRecadoViewModel(
+            mode: .new,
+            apiClient: APIClient(transport: gated, baseURL: url()),
+            photoUploadService: PhotoUploadService(transport: uploadTransport)
+        )
+        sut.text = "Confirm perdido"
+        return sut
+    }
+
+    func testSecondTapReconfirmsTheSameKeyInsteadOfUploadingAgain() async throws {
+        let gated = ComposePhotoGateTransport(recado: makeRecado(text: "Confirm perdido"), confirmFailures: [1: .serverDown])
+        let uploadTransport = PhotoUploadOutcomeTransport()
+        let sut = makeGatedPhotoSut(gated, uploadTransport: uploadTransport)
+        sut.addPhotos([makeInput()])
+
+        let first = await sut.submit { _ in }
+        XCTAssertEqual(first, .publishedWithPhotoFailures)
+        let photo = try XCTUnwrap(sut.stagedPhotos.first)
+        XCTAssertEqual(photo.uploadState, .failed)
+        XCTAssertEqual(photo.unconfirmedObjectKey, "key-0", "os bytes subiram; a chave fica guardada para confirmar de novo")
+        XCTAssertFalse(sut.canRemovePhoto(id: photo.id), "a foto pode já estar no recado; tirá-la da tela enganaria a pessoa")
+        XCTAssertEqual(sut.submitLabel, FMCopy.muralComposeRetryPhotosCTA)
+
+        var closeCount = 0
+        let second = await sut.submit(onSuccess: { _ in }, closeCompose: { closeCount += 1 })
+
+        XCTAssertEqual(second, .published)
+        XCTAssertEqual(closeCount, 1)
+        let presignCount = await gated.presignCount
+        let uploadCount = await uploadTransport.callCount
+        let batches = await gated.confirmedKeyBatches
+        XCTAssertEqual(presignCount, 1, "nenhum link novo: link novo daria chave nova, e o recado ficaria com a foto em dobro")
+        XCTAssertEqual(uploadCount, 1, "os bytes nunca sobem de novo")
+        XCTAssertEqual(batches, [["key-0"], ["key-0"]], "o segundo confirm repete a mesma chave, que o servidor ignora se já gravou")
+        XCTAssertEqual(sut.stagedPhotos.first?.uploadState, .uploaded(objectKey: "key-0"))
+        XCTAssertNil(sut.stagedPhotos.first?.unconfirmedObjectKey)
+        XCTAssertNil(sut.errorMessage)
+    }
+
+    func testReconfirmAnsweredAsNotUploadedFallsBackToAFreshUpload() async {
+        let gated = ComposePhotoGateTransport(
+            recado: makeRecado(text: "Confirm perdido"),
+            confirmFailures: [1: .serverDown, 2: .notUploaded]
+        )
+        let uploadTransport = PhotoUploadOutcomeTransport()
+        let sut = makeGatedPhotoSut(gated, uploadTransport: uploadTransport)
+        sut.addPhotos([makeInput()])
+
+        await sut.submit { _ in }
+        let second = await sut.submit { _ in }
+
+        XCTAssertEqual(second, .published, "a foto não estava no armazenamento: sobe do zero no mesmo toque")
+        let presignCount = await gated.presignCount
+        let confirmCount = await gated.confirmCount
+        let uploadCount = await uploadTransport.callCount
+        let createCount = await gated.createCount
+        XCTAssertEqual(presignCount, 2)
+        XCTAssertEqual(confirmCount, 3, "confirm perdido, confirm de novo recusado e confirm da foto nova")
+        XCTAssertEqual(uploadCount, 2)
+        XCTAssertEqual(createCount, 1)
+        XCTAssertEqual(sut.stagedPhotos.first?.uploadState, .uploaded(objectKey: "key-0"))
+    }
+
+    func testReconfirmThatFailsAgainKeepsTheKeyAndNeverUploadsAgain() async throws {
+        let gated = ComposePhotoGateTransport(
+            recado: makeRecado(text: "Confirm perdido"),
+            confirmFailures: [1: .serverDown, 2: .serverDown]
+        )
+        let uploadTransport = PhotoUploadOutcomeTransport()
+        let sut = makeGatedPhotoSut(gated, uploadTransport: uploadTransport)
+        sut.addPhotos([makeInput()])
+        await sut.submit { _ in }
+
+        let second = await sut.submit { _ in }
+
+        XCTAssertEqual(second, .publishedWithPhotoFailures)
+        let photo = try XCTUnwrap(sut.stagedPhotos.first)
+        XCTAssertEqual(photo.uploadState, .failed)
+        XCTAssertEqual(photo.unconfirmedObjectKey, "key-0", "motivo desconhecido de novo: a chave continua guardada")
+        XCTAssertFalse(sut.canRemovePhoto(id: photo.id))
+        XCTAssertEqual(sut.errorMessage, FMCopy.muralComposePhotoUploadPartialFailure)
+        let presignAfterSecond = await gated.presignCount
+        let uploadAfterSecond = await uploadTransport.callCount
+        XCTAssertEqual(presignAfterSecond, 1, "a foto com chave não volta para a fila: subir de novo daria a foto em dobro")
+        XCTAssertEqual(uploadAfterSecond, 1)
+
+        let third = await sut.submit { _ in }
+
+        XCTAssertEqual(third, .published)
+        let batches = await gated.confirmedKeyBatches
+        XCTAssertEqual(batches, [["key-0"], ["key-0"], ["key-0"]])
+        XCTAssertEqual(sut.stagedPhotos.first?.uploadState, .uploaded(objectKey: "key-0"))
+    }
+
+    func testPerPhotoRetryAlsoReconfirmsTheSameKey() async throws {
+        let gated = ComposePhotoGateTransport(recado: makeRecado(text: "Confirm perdido"), confirmFailures: [1: .serverDown])
+        let uploadTransport = PhotoUploadOutcomeTransport()
+        let sut = makeGatedPhotoSut(gated, uploadTransport: uploadTransport)
+        sut.addPhotos([makeInput()])
+        await sut.submit { _ in }
+        let photoID = try XCTUnwrap(sut.stagedPhotos.first?.id)
+
+        await sut.retryUpload(photoID: photoID)
+
+        let presignCount = await gated.presignCount
+        let uploadCount = await uploadTransport.callCount
+        let batches = await gated.confirmedKeyBatches
+        XCTAssertEqual(presignCount, 1, "a retentativa por foto também confirma a mesma chave antes de pedir link")
+        XCTAssertEqual(uploadCount, 1)
+        XCTAssertEqual(batches, [["key-0"], ["key-0"]])
+        XCTAssertEqual(sut.stagedPhotos.first?.uploadState, .uploaded(objectKey: "key-0"))
+        XCTAssertNil(sut.errorMessage)
+    }
+
+    func testPerPhotoRetryWhoseReconfirmFailsAgainKeepsTheKeyAndNeverUploadsAgain() async throws {
+        let gated = ComposePhotoGateTransport(
+            recado: makeRecado(text: "Confirm perdido"),
+            confirmFailures: [1: .serverDown, 2: .serverDown]
+        )
+        let uploadTransport = PhotoUploadOutcomeTransport()
+        let sut = makeGatedPhotoSut(gated, uploadTransport: uploadTransport)
+        sut.addPhotos([makeInput()])
+        await sut.submit { _ in }
+        let photoID = try XCTUnwrap(sut.stagedPhotos.first?.id)
+
+        await sut.retryUpload(photoID: photoID)
+
+        let presignCount = await gated.presignCount
+        let uploadCount = await uploadTransport.callCount
+        let batches = await gated.confirmedKeyBatches
+        XCTAssertEqual(presignCount, 1, "motivo desconhecido de novo: link novo daria chave nova e a foto em dobro")
+        XCTAssertEqual(uploadCount, 1, "os bytes nunca sobem de novo")
+        XCTAssertEqual(batches, [["key-0"], ["key-0"]])
+        let photo = try XCTUnwrap(sut.stagedPhotos.first)
+        XCTAssertEqual(photo.uploadState, .failed)
+        XCTAssertEqual(photo.unconfirmedObjectKey, "key-0", "a chave continua guardada para a próxima tentativa")
+        XCTAssertEqual(sut.errorMessage, FMCopy.muralComposePhotoUploadPartialFailure)
+    }
 }
 
 /// Centro de notificações falso mínimo deste arquivo — o compose só LÊ o estado de
@@ -1131,5 +1801,9 @@ private final class ComposeFakeNotificationCenter: LocalNotificationScheduling {
 
     func readAuthorizationStatus() async -> UNAuthorizationStatus {
         status
+    }
+
+    func clearDelivered() {
+        XCTFail("o compose nunca limpa notificações entregues")
     }
 }

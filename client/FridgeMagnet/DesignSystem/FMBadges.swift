@@ -7,12 +7,16 @@ enum FMHouseholdRole {
     case admin
     case adult
     case child
+    /// Papel que esta versão do app não conhece (A18): aparece como "Membro"; a permissão
+    /// é decidida no servidor.
+    case member
 
     var symbolName: String {
         switch self {
         case .admin: "crown.fill"
         case .adult: "person.fill"
         case .child: "figure.child"
+        case .member: "person.crop.circle"
         }
     }
 
@@ -21,12 +25,15 @@ enum FMHouseholdRole {
         case .admin: FMCopy.householdRoleAdmin
         case .adult: FMCopy.householdRoleAdult
         case .child: FMCopy.householdRoleChild
+        case .member: FMCopy.householdRoleMember
         }
     }
 }
 
-/// Selo de papel (Admin/Adulto/Criança). Deliberadamente sem cor semântica — a diferenciação é
-/// só por SF Symbol, para continuar legível em daltonismo.
+/// Selo de papel (Admin/Adulto/Criança, ou "Membro" para um papel que esta versão do app não
+/// conhece, A18). Deliberadamente sem cor semântica — a diferenciação é só por SF Symbol, para
+/// continuar legível em daltonismo. O selo só mostra; o que cada papel pode fazer é decidido no
+/// servidor.
 struct FMRoleBadge: View {
     let role: FMHouseholdRole
 

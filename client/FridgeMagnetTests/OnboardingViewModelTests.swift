@@ -10,6 +10,7 @@ private struct OnboardingStubTransport: APIClientTransport {
     enum Outcome {
         case success(HouseholdDTO)
         case failure(status: Int)
+        case apiError(APIErrorCode, status: Int)
     }
 
     let outcome: Outcome
@@ -22,6 +23,9 @@ private struct OnboardingStubTransport: APIClientTransport {
             return (data, HTTPURLResponse(url: url, statusCode: 201, httpVersion: nil, headerFields: nil)!)
         case .failure(let status):
             return (Data(), HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)
+        case .apiError(let code, let status):
+            let data = try ServerWire.encoder.encode(APIErrorResponse(code: code, message: "erro de teste"))
+            return (data, HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)
         }
     }
 }
@@ -49,6 +53,9 @@ private actor GatedTransport: APIClientTransport {
             return (data, HTTPURLResponse(url: url, statusCode: 201, httpVersion: nil, headerFields: nil)!)
         case .failure(let status):
             return (Data(), HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)
+        case .apiError(let code, let status):
+            let data = try ServerWire.encoder.encode(APIErrorResponse(code: code, message: "erro de teste"))
+            return (data, HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!)
         }
     }
 
@@ -145,5 +152,18 @@ final class OnboardingViewModelTests: XCTestCase {
         XCTAssertEqual(sut.errorMessage, FMCopy.onboardingCreateGenericError)
         XCTAssertNil(sut.createdHousehold)
         XCTAssertFalse(sut.isSubmitting)
+        XCTAssertFalse(sut.needsSessionRefresh)
+    }
+
+    func testAlreadyMemberOnCreateShowsMessageAndAsksForSessionRefresh() async {
+        let sut = makeSUT(outcome: .apiError(.alreadyMember, status: 409))
+        sut.houseName = "Família Silva"
+
+        await sut.submitCreate()
+
+        XCTAssertEqual(sut.errorMessage, FMCopy.onboardingAlreadyMemberError)
+        XCTAssertTrue(sut.needsSessionRefresh)
+        XCTAssertEqual(sut.houseName, "Família Silva")
+        XCTAssertNil(sut.createdHousehold)
     }
 }

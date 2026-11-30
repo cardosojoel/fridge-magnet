@@ -67,6 +67,9 @@ enum FMCopy {
     /// Orientação complementar (linha "Onboarding — house-at-capacity error"), exibida
     /// junto da mensagem verbatim acima, nunca concatenada nela.
     static let onboardingHouseholdFullErrorDetail = "Peça pro admin remover alguém ou fale com quem te convidou."
+    /// Servidor recusou criar ou entrar em outra casa: a pessoa já pertence a uma (A5). A tela
+    /// mostra isto e reconfirma a sessão para levá-la de volta para essa casa.
+    static let onboardingAlreadyMemberError = "Você já pertence a uma casa."
 
     // MARK: - Household (plano 01-07)
 
@@ -99,6 +102,15 @@ enum FMCopy {
     static let inviteSheetHeading = "Convide sua família"
     static let inviteSheetShareCTA = "Compartilhar"
     static let inviteSheetLoadErrorMessage = "Não foi possível gerar o convite."
+    /// "Gerar novo código" revoga todos os códigos vivos da casa, inclusive os que outro
+    /// admin já enviou, e só age depois da confirmação (decisão do Joel de 29/11/2026). O
+    /// rodapé e a mensagem do diálogo dizem isso com todas as letras, na forma condicional:
+    /// embaixo do botão a frase fica sempre visível e não pode parecer que o código da tela
+    /// já morreu. `inviteSheetReplaceErrorMessage` só aparece quando a revogação falhou; se
+    /// ela passou e a criação falhou, a folha usa `inviteSheetLoadErrorMessage`.
+    static let inviteSheetReplaceCTA = "Gerar novo código"
+    static let inviteSheetReplaceFootnote = "Ao gerar um novo código, todos os códigos de convite da casa deixam de funcionar, inclusive os que já foram enviados."
+    static let inviteSheetReplaceErrorMessage = "Não foi possível trocar o código."
     /// Não faz parte do Copywriting Contract (nenhuma linha fixa a redação de expiração) —
     /// cópia adotada até uma fase futura de marketing/copy a revisar, mesmo raciocínio já
     /// documentado para `FMCopy.appName`/`loginTagline`.
@@ -125,6 +137,18 @@ enum FMCopy {
     /// String exata do Copywriting Contract (linha "Destructive — 'Sair da casa'").
     static let householdLeaveConfirmMessage = "Sair da casa? Você perde acesso aos recados, agenda e remédios dessa casa até ser convidado de novo."
     static let householdLeaveConfirmButton = "Sair"
+    static let householdDeleteConfirmTitle = "Apagar a casa?"
+    static let householdDeleteConfirmMessage = "Você é a única pessoa nesta casa. Ao sair, a casa é apagada com tudo o que há nela: recados, fotos, comentários e lembretes. Isso não pode ser desfeito."
+    static let householdDeleteConfirmButton = "Apagar a casa e sair"
+    static let householdDeleteErrorMessage = "Não foi possível apagar a casa agora. Tente de novo."
+
+    /// "Sair da conta" da aba Casa e da tela de quem ainda não tem casa (achado A2 do code
+    /// review de 06/11/2026; as duas telas são decisão do Joel de 29/11/2026). Rótulo da ação,
+    /// título do diálogo, mensagem e botão de confirmar. Texto decidido pelo planejador; o
+    /// Joel pode trocar.
+    static let sessionSignOutLabel = "Sair da conta"
+    static let sessionSignOutConfirmMessage = "Sair da conta neste aparelho? Os avisos e lembretes da sua conta deixam de aparecer aqui até você entrar de novo."
+    static let sessionSignOutConfirmButton = "Sair da conta"
 
     /// Rótulo curto da ação de remover — usado no `swipeActions`/`contextMenu` da linha (o
     /// nome já está na própria linha, não precisa repetir ali) e como botão de confirmação do
@@ -132,9 +156,10 @@ enum FMCopy {
     static let householdRemoveActionLabel = "Remover"
     static let householdRemoveConfirmButton = "Remover"
     /// String exata do Copywriting Contract, com o nome interpolado (linha "Destructive —
-    /// 'Remover membro' (admin only)").
+    /// 'Remover membro' (admin only)"). A última frase avisa que a remoção revoga todos os
+    /// convites vivos da casa (decisão do Joel de 29/11/2026, item 6).
     static func householdRemoveConfirmMessage(_ name: String) -> String {
-        "Remover \(name) da casa? Essa pessoa perde acesso imediatamente e precisa de um novo convite pra voltar."
+        "Remover \(name) da casa? Essa pessoa perde acesso imediatamente e precisa de um novo convite pra voltar. Os códigos de convite da casa também deixam de funcionar."
     }
 
     /// String exata do Copywriting Contract (linha "Destructive — last-admin block") —
@@ -178,6 +203,12 @@ enum FMCopy {
     static let muralComposeSubmitCTANew = "Postar"
     /// String exata do Copywriting Contract (linha "Compose submit CTA (editing)").
     static let muralComposeSubmitCTAEditing = "Salvar"
+    /// Rótulo do botão de enviar depois que o recado já foi publicado e alguma foto ficou
+    /// para trás (A13): o toque só reenvia as fotos deste mesmo recado, nunca cria outro.
+    static let muralComposeRetryPhotosCTA = "Enviar fotos"
+    /// Rótulo do botão de enviar quando o recado já foi publicado e não sobrou foto para
+    /// enviar (A13): o toque só fecha a tela.
+    static let muralComposeDoneCTA = "Concluir"
     /// String exata do Copywriting Contract (linha "Compose — add photos button").
     static let muralComposeAddPhotosCTA = "Adicionar fotos"
     /// Contador "{n}/10" mostrado ao lado do botão de adicionar fotos, uma vez que há pelo
@@ -256,19 +287,11 @@ enum FMCopy {
 
     /// String com interpolação (linha "Feed card — comment-count link").
     static func muralFeedCommentCountLink(_ count: Int) -> String { "Ver todos os \(count) comentários" }
-
-    /// Título verbatim do push de @menção (linhas "Push — @mention in recado/comment") —
-    /// as duas linhas compartilham o mesmo título.
-    static let muralPushMentionTitle = "Você foi mencionado"
-    /// Corpo verbatim do push de @menção num recado (linha "Push — @mention in recado").
-    static func muralPushMentionInRecadoBody(autor: String, preview: String) -> String {
-        "\(autor) marcou você num recado: \"\(preview)\""
-    }
-    /// Corpo verbatim do push de @menção num comentário (linha "Push — @mention in
-    /// comment").
-    static func muralPushMentionInCommentBody(autor: String, preview: String) -> String {
-        "\(autor) marcou você num comentário: \"\(preview)\""
-    }
+    /// Botão sempre visível no cartão do recado que abre o detalhe, onde se lê e se escreve
+    /// comentário (A14) — sem ele, recado sem comentário não tinha como receber o primeiro.
+    static let muralRecadoCommentAction = "Comentar"
+    /// Dica falada pelo leitor de tela no botão acima.
+    static let muralRecadoCommentAccessibilityHint = "Abre o recado para ler e escrever comentários."
 
     // Fixar/arquivar (Adendo 2 do 02-UI-SPEC.md, D-14/D-15, plano 02-12) — mesma seção de
     // mural, mesma disciplina: toda string vem da tabela "Copywriting Contract — Addendum 2".
@@ -363,34 +386,19 @@ enum FMCopy {
     }()
 
     // Lembrete de evento (Adendo 3 do 02-UI-SPEC.md, D-16, plano 02-15) — mesma seção de
-    // mural, mesma disciplina: toda string vem da tabela "Copywriting Contract — Addendum 3".
-    // Os identificadores de categoria/ação de notificação NÃO são cópia e vivem em
-    // `RecadoReminderScheduler`, nunca aqui.
+    // mural. As strings vêm da tabela "Copywriting Contract — Addendum 3", com uma exceção: o
+    // título da notificação deixou de levar o trecho do recado que o contrato previa (achado
+    // A15, decisão do Joel de 29/11/2026) e traz só o autor. Os identificadores de
+    // categoria/ação de notificação NÃO são cópia e vivem em `RecadoReminderScheduler`, nunca
+    // aqui.
 
-    /// String exata do Copywriting Contract — Addendum 3 (linha "Notification — title"):
-    /// o texto do recado cortado em ~60 caracteres, com corte em fronteira de palavra e
-    /// reticências; recado só de foto cai em "Recado de {autor}", com a mesma cadeia de
-    /// fallback de nome já usada no app (`householdUnnamedMember`).
-    static func muralReminderNotificationTitle(text: String?, autor: String?) -> String {
-        let trimmed = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            return "Recado de \(autor ?? householdUnnamedMember)"
-        }
-        return truncatedAtWordBoundary(trimmed, limit: reminderTitleCharacterLimit)
-    }
-
-    /// ~60 caracteres da linha "Notification — title" — constante nomeada, nunca um
-    /// literal solto na função de corte.
-    private static let reminderTitleCharacterLimit = 60
-
-    /// Corte em fronteira de palavra + "…" — só usado pelo título de notificação acima.
-    private static func truncatedAtWordBoundary(_ text: String, limit: Int) -> String {
-        guard text.count > limit else { return text }
-        let head = String(text.prefix(limit))
-        guard let lastSpace = head.lastIndex(where: \.isWhitespace) else {
-            return head + "…"
-        }
-        return String(head[..<lastSpace]) + "…"
+    /// Título do lembrete: só o nome do autor, nunca um trecho do recado. O texto do recado
+    /// não pode chegar à tela bloqueada (achado A15, decisão do Joel de 29/11/2026). Sem nome
+    /// (ou só espaços), cai na forma sem autor.
+    static func muralReminderNotificationTitle(autor: String?) -> String {
+        let name = (autor ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return "Lembrete de um recado" }
+        return "Lembrete do recado de \(name)"
     }
 
     /// Corpo da notificação por variante de antecedência (linhas "Notification — body"):
@@ -538,6 +546,7 @@ enum FMCopy {
     static let householdRoleAdmin = "Admin"
     static let householdRoleAdult = "Adulto"
     static let householdRoleChild = "Criança"
+    static let householdRoleMember = "Membro"
 
     /// Rótulo lido em voz alta do botão que remove a foto ainda não enviada do compose.
     static let muralComposeRemovePhotoAccessibilityLabel = "Remover foto"
@@ -558,6 +567,9 @@ enum FMCopy {
         case .sad: "Triste"
         case .like: "Curti"
         case .thanks: "Obrigado"
+        // A18: reação que esta versão não conhece. A barra nunca a desenha; o rótulo existe só
+        // para o `switch` ser exaustivo.
+        case .unknown: "Reação"
         }
     }
 }

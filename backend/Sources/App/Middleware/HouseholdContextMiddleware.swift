@@ -12,6 +12,10 @@ struct HouseholdContext: Sendable {
     var role: MemberRole
 }
 
+/// Duas filiações para a mesma pessoa — impossível com o índice de `AddOneHouseholdPerUser`;
+/// existe para a resolução de casa falhar fechada em vez de sortear uma delas (A5).
+struct MultipleHouseholdMembershipsError: Error {}
+
 private struct HouseholdContextStorageKey: StorageKey {
     typealias Value = HouseholdContext
 }
@@ -55,17 +59,21 @@ struct HouseholdContextMiddleware: AsyncMiddleware {
         return try await req.db.transaction { transactionDB in
             try await Self.applyCurrentUserContext(userID: userID, on: transactionDB)
 
-            guard let membership = try await HouseholdMember.query(on: transactionDB)
-                .filter(\.$user.$id == userID)
-                .first()
-            else {
+            let found: HouseholdMember?
+            do {
+                found = try await Self.membership(of: userID, on: transactionDB)
+            } catch is MultipleHouseholdMembershipsError {
+                req.logger.critical("household_members: pessoa com mais de uma filiação; índice de uma casa por pessoa ausente?")
+                throw Abort(.internalServerError)
+            }
+            guard let membership = found else {
                 return try Self.forbiddenResponse()
             }
 
             let householdID = membership.$household.id
             try await Self.applyCurrentHouseholdContext(householdID: householdID, on: transactionDB)
 
-            guard let role = MemberRole(rawValue: membership.role) else {
+            guard let role = MemberRole(knownRawValue: membership.role) else {
                 req.logger.error("household_members.role inválido: \(membership.role)")
                 throw Abort(.internalServerError)
             }
@@ -86,6 +94,19 @@ struct HouseholdContextMiddleware: AsyncMiddleware {
             fatalError("HouseholdContextMiddleware exige um SQLDatabase (FluentSQL escape hatch)")
         }
         try await sql.raw("SELECT set_config('app.current_user_id', \(bind: userID.uuidString), true)").run()
+    }
+
+    /// A5 — a única linha de `household_members` da pessoa, ou nenhuma. Lê até duas linhas e
+    /// lança se vierem duas: com o índice único é inalcançável, mas sem ele um `.first()`
+    /// devolveria uma casa qualquer a cada requisição. Toda resolução de "a casa desta
+    /// pessoa" no backend passa por aqui. Quem chama já aplicou `app.current_user_id`.
+    static func membership(of userID: UUID, on database: any Database) async throws -> HouseholdMember? {
+        let rows = try await HouseholdMember.query(on: database)
+            .filter(\.$user.$id == userID)
+            .limit(2)
+            .all()
+        guard rows.count < 2 else { throw MultipleHouseholdMembershipsError() }
+        return rows.first
     }
 
     static func applyCurrentHouseholdContext(householdID: UUID, on database: any Database) async throws {
@@ -113,10 +134,7 @@ struct HouseholdContextMiddleware: AsyncMiddleware {
         try await database.transaction { transactionDB in
             try await Self.applyCurrentUserContext(userID: userID, on: transactionDB)
 
-            guard let membership = try await HouseholdMember.query(on: transactionDB)
-                .filter(\.$user.$id == userID)
-                .first()
-            else {
+            guard let membership = try await Self.membership(of: userID, on: transactionDB) else {
                 return nil
             }
 

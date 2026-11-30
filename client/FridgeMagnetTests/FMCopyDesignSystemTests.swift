@@ -14,13 +14,14 @@ final class FMCopyDesignSystemTests: XCTestCase {
         XCTAssertEqual(FMCopy.householdRoleAdmin, "Admin")
         XCTAssertEqual(FMCopy.householdRoleAdult, "Adulto")
         XCTAssertEqual(FMCopy.householdRoleChild, "Criança")
+        XCTAssertEqual(FMCopy.householdRoleMember, "Membro")
     }
     func testMentionChipLabel() {
         XCTAssertEqual(FMCopy.muralMentionChipLabel("Ana"), "@Ana")
     }
     func testReactionAccessibilityLabelsArePortuguese() {
         let expected: [ReactionKind: String] = [.love: "Amei", .laugh: "Haha", .wow: "Uau", .sad: "Triste", .like: "Curti", .thanks: "Obrigado"]
-        for kind in ReactionKind.allCases {
+        for kind in ReactionKind.knownCases {
             XCTAssertEqual(FMCopy.muralReactionAccessibilityLabel(kind), expected[kind], "\(kind)")
         }
     }

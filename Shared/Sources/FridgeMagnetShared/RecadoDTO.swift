@@ -4,13 +4,28 @@ import Foundation
 /// `glyph` mora aqui, no pacote compartilhado, para as duas pontas (cliente/servidor) nunca
 /// divergirem sobre qual emoji cada `rawValue` representa. O valor gravado na coluna
 /// (`RecadoReaction.kind`) é sempre o `rawValue`, nunca o glifo.
-public enum ReactionKind: String, Codable, Sendable, CaseIterable {
+/// Valor novo do servidor vira `.unknown` só na leitura do cliente; o servidor continua
+/// recusando qualquer valor fora do conjunto.
+public enum ReactionKind: String, Codable, Sendable, CaseIterable, WireEnum {
     case love
     case laugh
     case wow
     case sad
     case like
     case thanks
+    /// Reação que esta versão do app não conhece (A18) — só nasce de leitura tolerante de
+    /// resposta; a barra nunca a desenha e ela nunca é enviada ao servidor.
+    case unknown = "_unknown"
+
+    public static var unknownCase: ReactionKind { .unknown }
+
+    public init(from decoder: any Decoder) throws {
+        self = try Self.decodeWire(from: decoder)
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        try encodeWire(to: encoder)
+    }
 
     public var glyph: String {
         switch self {
@@ -20,6 +35,7 @@ public enum ReactionKind: String, Codable, Sendable, CaseIterable {
         case .sad: "😢"
         case .like: "👍"
         case .thanks: "🙏"
+        case .unknown: "❔"
         }
     }
 }
@@ -398,15 +414,20 @@ public enum ReminderUpdate: Sendable, Equatable {
 
 /// Corpo de `PATCH /api/v1/recados/:recadoID`.
 ///
-/// `mentionedUserIDs` substitui o conjunto de menções do recado (não soma) — ver
-/// `CreateRecadoRequest.mentionedUserIDs` para o mesmo contrato de seletor estruturado
-/// (D-06) e de marcação sem estado (D-04).
+/// `mentionedUserIDs` tem semântica de PRESENÇA, como `reminder` (A11): chave ausente ou
+/// nula preserva as menções do recado, `[]` tira todas e uma lista é o conjunto novo
+/// inteiro (não soma). Ver `CreateRecadoRequest.mentionedUserIDs` para o mesmo contrato de
+/// seletor estruturado (D-06) e de marcação sem estado (D-04).
+///
+/// Regra para campo novo deste tipo (B31): semântica de presença — chave ausente nunca
+/// apaga nada. A localização é a única que continua com substituição.
 public struct UpdateRecadoRequest: Codable, Sendable {
     public var text: String?
-    public var mentionedUserIDs: [UUID]
-    /// Localização opcional (D-12) — semântica de SUBSTITUIÇÃO, igual à de
-    /// `mentionedUserIDs`: editar sem enviar localização limpa a localização do recado,
-    /// nunca a preserva. Mesmo contrato de três lugares de `CreateRecadoRequest.location`.
+    /// `nil` preserva as menções; `[]` tira todas; lista é o conjunto novo inteiro (A11).
+    public var mentionedUserIDs: [UUID]?
+    /// Localização opcional (D-12) — semântica de SUBSTITUIÇÃO, a única que restou neste
+    /// tipo: editar sem enviar localização limpa a localização do recado, nunca a preserva.
+    /// Mesmo contrato de três lugares de `CreateRecadoRequest.location`.
     public var location: RecadoLocationDTO?
     /// Lembrete opcional (D-16, plano 02-14) — semântica de PRESENÇA, deliberadamente
     /// diferente da substituição de `location` logo acima (ver o doc de `ReminderUpdate`
@@ -417,7 +438,7 @@ public struct UpdateRecadoRequest: Codable, Sendable {
 
     public init(
         text: String?,
-        mentionedUserIDs: [UUID] = [],
+        mentionedUserIDs: [UUID]? = nil,
         location: RecadoLocationDTO? = nil,
         reminder: ReminderUpdate = .absent
     ) {
@@ -435,15 +456,17 @@ public struct UpdateRecadoRequest: Codable, Sendable {
         case remindOffsetSeconds
     }
 
-    /// Mesma razão de `CreateRecadoRequest.init(from:)` para `mentionedUserIDs` (ausente
-    /// no JSON decodifica como `[]`, não como erro). Para o lembrete, a checagem de
+    /// `mentionedUserIDs` ausente ou nulo decodifica como `nil` (preserva), nunca como `[]`:
+    /// ler ausente como lista vazia era o que apagava as menções a cada edição (A11). Aqui
+    /// `decodeIfPresent` basta, porque ausente e nulo significam o mesmo e `[]` já diz "tirar
+    /// todas" — não há o terceiro estado do lembrete. Para o lembrete, a checagem de
     /// PRESENÇA (`container.contains(_:)`) é obrigatória e não substituível por
     /// `decodeIfPresent`: é a única forma que existe de distinguir chave ausente de chave
     /// presente e nula — sem ela o contrato de D-16 não existe.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.text = try container.decodeIfPresent(String.self, forKey: .text)
-        self.mentionedUserIDs = try container.decodeIfPresent([UUID].self, forKey: .mentionedUserIDs) ?? []
+        self.mentionedUserIDs = try container.decodeIfPresent([UUID].self, forKey: .mentionedUserIDs)
         self.location = try container.decodeIfPresent(RecadoLocationDTO.self, forKey: .location)
 
         let hasEventAt = container.contains(.eventAt)
@@ -470,16 +493,15 @@ public struct UpdateRecadoRequest: Codable, Sendable {
     }
 
     /// Encode MANUAL (o sintetizado deixa de servir assim que o campo de presença
-    /// existe). As três propriedades antigas codificam EXATAMENTE como o sintetizado
-    /// codificava — texto e localização com codificação condicional (chave omitida quando
-    /// ausente, que é o que a semântica de substituição da localização espera) e a lista
-    /// de menções sempre presente. Só o bloco de lembrete é novo: ausente e malformado
+    /// existe). Texto, menções e localização usam codificação condicional (chave omitida
+    /// quando `nil`): para a localização é o que a substituição espera, e para as menções é
+    /// o que diz "preservar" ao servidor (A11). O bloco de lembrete: ausente e malformado
     /// não emitem nenhuma das duas chaves; limpo emite as duas com nulo explícito;
     /// definido emite as duas com valor.
     public func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encodeIfPresent(text, forKey: .text)
-        try container.encode(mentionedUserIDs, forKey: .mentionedUserIDs)
+        try container.encodeIfPresent(mentionedUserIDs, forKey: .mentionedUserIDs)
         try container.encodeIfPresent(location, forKey: .location)
 
         switch reminder {
@@ -553,3 +575,33 @@ public struct CreateCommentRequest: Codable, Sendable {
     }
 }
 
+/// Corpo de `POST /api/v1/recados/reminders/active` (A10) — os ids dos recados que ESTE
+/// aparelho tem com lembrete pendente. O servidor responde quais deles continuam vivos, e o
+/// aparelho remove só os que não voltaram (nunca remove nada se a consulta falhar).
+///
+/// `maxRecadoIDs` é o teto aplicado no servidor (acima dele, 400 `validation`) e respeitado
+/// pelo cliente; o próprio sistema já limita as notificações pendentes de um app a 64.
+/// Codable sintetizado: chave ausente é recusada na decodificação, como em
+/// `PhotoDownloadURLsRequest`.
+public struct ActiveReminderLookupRequest: Codable, Sendable {
+    public static let maxRecadoIDs = 100
+
+    public var recadoIDs: [UUID]
+
+    public init(recadoIDs: [UUID]) {
+        self.recadoIDs = recadoIDs
+    }
+}
+
+/// Resposta de `POST /api/v1/recados/reminders/active` (A10) — dos ids pedidos, só os de
+/// recado da casa que existe, não está arquivado e tem o par de lembrete preenchido. Sem
+/// filtro de horário: um disparo já passado continua vivo, porque o lembrete pode ter sido
+/// adiado no aparelho. Na ordem do pedido e sem repetição; apagado e arquivado respondem
+/// igual (os dois simplesmente não aparecem).
+public struct ActiveReminderLookupResponse: Codable, Sendable {
+    public var activeRecadoIDs: [UUID]
+
+    public init(activeRecadoIDs: [UUID]) {
+        self.activeRecadoIDs = activeRecadoIDs
+    }
+}

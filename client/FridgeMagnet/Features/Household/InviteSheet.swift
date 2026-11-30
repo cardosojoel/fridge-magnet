@@ -12,6 +12,7 @@ import SwiftUI
 /// `RequireRoleMiddleware` no servidor é a linha de defesa real (T-09-02).
 struct InviteSheet: View {
     @State private var viewModel = InviteSheetViewModel()
+    @State private var isReplaceConfirmationPresented = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -59,6 +60,32 @@ struct InviteSheet: View {
                 }
                 .buttonStyle(.md(.filled, fullWidth: true))
             }
+
+            // Revogar derruba também o código que outro admin acabou de mandar, então o toque
+            // só abre o diálogo; a revogação é do servidor, só admin (decisão do Joel de
+            // 29/11/2026, item 7).
+            Button {
+                isReplaceConfirmationPresented = true
+            } label: {
+                MDButtonLabel(title: FMCopy.inviteSheetReplaceCTA)
+            }
+            .buttonStyle(.md(.text, fullWidth: true))
+            .confirmationDialog(
+                FMCopy.inviteSheetReplaceCTA,
+                isPresented: $isReplaceConfirmationPresented,
+                titleVisibility: .visible
+            ) {
+                Button(FMCopy.inviteSheetReplaceCTA, role: .destructive) {
+                    Task { await viewModel.replaceInvite() }
+                }
+                Button(FMCopy.cancelButtonLabel, role: .cancel) {}
+            } message: {
+                Text(FMCopy.inviteSheetReplaceFootnote)
+            }
+
+            Text(FMCopy.inviteSheetReplaceFootnote)
+                .mdTypography(.bodyMedium)
+                .foregroundStyle(.md(.onSurfaceVariant))
         }
         .frame(maxWidth: .infinity)
     }
@@ -75,46 +102,6 @@ struct InviteSheet: View {
             .buttonStyle(.md(.text))
         }
         .frame(maxWidth: .infinity)
-    }
-}
-
-/// Carga do convite a mostrar na folha — os três estados exigidos por `InviteSheet`
-/// (carregando/carregado/erro). Não listado no `<files>` do plano como um arquivo próprio:
-/// vive junto de `InviteSheet` porque não há mais nenhum outro consumidor deste estado.
-@MainActor
-@Observable
-private final class InviteSheetViewModel {
-    enum LoadState {
-        case loading
-        case loaded(InviteDTO)
-        case error(message: String)
-    }
-
-    private(set) var state: LoadState = .loading
-
-    private let apiClient: APIClient
-
-    init(apiClient: APIClient = APIClient()) {
-        self.apiClient = apiClient
-    }
-
-    /// Mostra o convite mais recente que `listInvites()` devolveu (rota sob RLS, ordenada do
-    /// mais recente para o mais antigo pelo servidor) — só gera um código novo
-    /// (`createInvite()`) se a casa ainda não tiver nenhum convite ativo. Evita acumular um
-    /// convite novo a cada vez que o admin reabre a folha.
-    func loadOrCreateInvite() async {
-        state = .loading
-        do {
-            let invites = try await apiClient.listInvites()
-            if let mostRecent = invites.first {
-                state = .loaded(mostRecent)
-                return
-            }
-            let created = try await apiClient.createInvite()
-            state = .loaded(created)
-        } catch {
-            state = .error(message: FMCopy.inviteSheetLoadErrorMessage)
-        }
     }
 }
 

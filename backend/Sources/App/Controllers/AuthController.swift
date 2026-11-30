@@ -106,12 +106,36 @@ struct AuthController: RouteCollection {
     }
 
     /// `POST /api/v1/auth/logout` — revoga o refresh token no servidor (D-11). Sempre 204,
-    /// exista o token ou não (idempotente, sem oráculo de existência).
+    /// exista o token ou não (idempotente, sem oráculo de existência). Com `apnsToken` e um
+    /// refresh token vivo, apaga a linha daquele aparelho daquele usuário (achado A1). Um
+    /// refresh token que uma renovação acabou de rotacionar também vale: o logout derruba a
+    /// família dele e desliga o aparelho (`SessionService.revoke`). A
+    /// revogação acontece antes e fora da transação do aparelho: uma falha ao apagar o
+    /// aparelho nunca desfaz o logout. Nenhum dos dois tokens vai para o log.
     @Sendable
     func logout(req: Request) async throws -> Response {
         let body = try req.content.decode(LogoutRequest.self)
         let sessionService = SessionService(app: req.application)
-        try await sessionService.revoke(presentedToken: body.refreshToken, on: req.db)
+        let revokedUserID = try await sessionService.revoke(presentedToken: body.refreshToken, on: req.db)
+
+        let deviceToken = body.apnsToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if let userID = revokedUserID, !deviceToken.isEmpty {
+            do {
+                try await req.db.transaction { transactionDB in
+                    // Só a cláusula de usuário da policy de `device_tokens` vale aqui: a linha de
+                    // outra pessoa continua invisível, e o filtro por `user_id` repete a regra.
+                    try await HouseholdContextMiddleware.applyCurrentUserContext(userID: userID, on: transactionDB)
+                    try await DeviceToken.query(on: transactionDB)
+                        .filter(\.$apnsToken == deviceToken)
+                        .filter(\.$user.$id == userID)
+                        .delete()
+                }
+            } catch {
+                // A sessão já foi revogada: o logout vale e a resposta continua 204. O log não
+                // leva nenhum dos dois tokens nem a mensagem do banco (que pode citar o valor).
+                req.logger.warning("Logout: falha ao desligar o aparelho da sessão revogada (\(String(describing: type(of: error))))")
+            }
+        }
         return Response(status: .noContent)
     }
 

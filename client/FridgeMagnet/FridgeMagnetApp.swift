@@ -10,12 +10,12 @@ import AppKit
 /// Ponte entre o delegate de app do SO (única forma de receber
 /// `didRegisterForRemoteNotificationsWithDeviceToken`/
 /// `didFailToRegisterForRemoteNotificationsWithError`, plano 01-12, D-15) e
-/// `PushRegistrationService`. Dona da única instância de `PushRegistrationService`/
-/// `APIClient` do app inteiro — `FridgeMagnetApp`/`RootView` leem a mesma instância via
+/// `PushRegistrationService`. Dona da única instância de `PushRegistrationService` do app
+/// inteiro — `FridgeMagnetApp`/`RootView` leem a mesma instância via
 /// `@UIApplicationDelegateAdaptor`/`@NSApplicationDelegateAdaptor` (`appDelegate.pushRegistrationService`),
-/// nunca criam uma segunda. Sem isto, `RootView` teria seu próprio `APIClient` desconectado
-/// e o hook de reregistro em login/renovação (`APIClient.setSessionEstablishedHandler`)
-/// nunca veria os logins de verdade.
+/// nunca criam uma segunda. O `APIClient()` dela divide com todas as telas o coordenador de
+/// sessão do app (`SessionCoordinator.shared`), e é por ele que o reregistro
+/// (`setSessionEstablishedHandler`) vê os logins e as renovações de qualquer tela.
 @MainActor
 final class AppDelegate: NSObject {
     let pushRegistrationService = PushRegistrationService(apiClient: APIClient())
@@ -50,14 +50,14 @@ extension AppDelegate: UNUserNotificationCenterDelegate {
         // ignorados sem efeito, T-02-89).
         let actionIdentifier = response.actionIdentifier
         let requestIdentifier = response.notification.request.identifier
-        let title = response.notification.request.content.title
         let userInfo = response.notification.request.content.userInfo
+        let authorName = userInfo[RecadoReminderScheduler.userInfoAuthorNameKey] as? String
         let recadoID = userInfo[RecadoReminderScheduler.userInfoRecadoIDKey] as? String
         let eventAtSeconds = userInfo[RecadoReminderScheduler.userInfoEventAtKey] as? TimeInterval
         await reminderScheduler.handleActionResponse(
             actionIdentifier: actionIdentifier,
             requestIdentifier: requestIdentifier,
-            title: title,
+            authorName: authorName,
             recadoID: recadoID,
             eventAtSeconds: eventAtSeconds
         )
@@ -81,6 +81,7 @@ extension AppDelegate: UIApplicationDelegate {
         NotificationAuthorizationGateway.attach(pushRegistrationService)
         UNUserNotificationCenter.current().delegate = self
         reminderScheduler.registerCategories()
+        Task { await reminderScheduler.rewritePendingReminderTitles() }
         Task { await pushRegistrationService.resumePendingRegistrationIfNeeded() }
         return true
     }
@@ -95,6 +96,13 @@ extension AppDelegate: UIApplicationDelegate {
 }
 #elseif os(macOS)
 extension AppDelegate: NSApplicationDelegate {
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        // Janela única (A3): sem abas de janela, o menu Visualizar não oferece "Mostrar Barra de
+        // Abas" e a barra não tem o botão "+", que criaria outra janela da cena com outro
+        // `SessionStore` (ver `FridgeMagnetCommands`). Antes de a primeira janela existir.
+        NSWindow.allowsAutomaticWindowTabbing = false
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // D-16 (plano 02-15) — mesma sequência e mesmo motivo do ramo iOS acima: porta de
         // permissão → delegate do centro → categoria registrada, tudo antes de qualquer
@@ -102,6 +110,7 @@ extension AppDelegate: NSApplicationDelegate {
         NotificationAuthorizationGateway.attach(pushRegistrationService)
         UNUserNotificationCenter.current().delegate = self
         reminderScheduler.registerCategories()
+        Task { await reminderScheduler.rewritePendingReminderTitles() }
         Task { await pushRegistrationService.resumePendingRegistrationIfNeeded() }
     }
 
@@ -174,6 +183,10 @@ struct FridgeMagnetApp: App {
             // observar a sessão de verdade em vez de um `APIClient` desconectado.
             RootView(pushRegistrationService: appDelegate.pushRegistrationService)
                 .environment(deepLinkRouter)
+                // Todo evento externo (o link `fridgemagnet://` do convite, por exemplo) vai para
+                // a janela que já está aberta. Sem isto, no Mac, cada link abre outra janela da
+                // cena, com outro `SessionStore` (ver `FridgeMagnetCommands`).
+                .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
                 .onOpenURL { url in
                     deepLinkRouter.handle(url: url)
                 }
@@ -188,6 +201,13 @@ struct FridgeMagnetApp: App {
 /// casa por instância), então o item "Nova Janela" que a `WindowGroup` põe no menu Arquivo do Mac
 /// sai: ele ocupava Command N, o atalho do botão de criar recado do Mural. Sem o item, o teclado
 /// dispara só o compose e o menu não anuncia um atalho que não funciona.
+///
+/// Janela única é também condição do fim de sessão (A3): cada janela monta o próprio
+/// `SessionStore`, e o aviso de sessão encerrada do coordenador tem um dono só. Com duas
+/// janelas, fechar a que ficou com o aviso deixa a outra presa com erro quando a sessão acaba.
+/// Os outros caminhos para uma segunda janela também estão fechados: o link externo vai para a
+/// janela aberta (`handlesExternalEvents` no conteúdo da cena) e as abas de janela estão
+/// desligadas (`AppDelegate.applicationWillFinishLaunching`).
 struct FridgeMagnetCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .newItem) {}
