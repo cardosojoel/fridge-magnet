@@ -53,6 +53,11 @@ final class ComposeRecadoViewModel {
         /// existente.
         let capturedAt: Date?
         var uploadState: UploadState
+        /// Chave de uma foto cujos bytes já subiram, mas cujo confirm falhou por motivo
+        /// desconhecido (A13). Só vale com `uploadState == .failed`. Enquanto preenchida, o
+        /// reenvio confirma de novo esta chave, nunca pede link novo: o servidor ignora chave
+        /// já gravada, mas não reconheceria uma chave nova como a mesma foto.
+        var unconfirmedObjectKey: String? = nil
 
         init(
             id: UUID = UUID(), data: Data, contentType: String, capturedAt: Date? = nil,
@@ -281,12 +286,14 @@ final class ComposeRecadoViewModel {
     /// Se a foto pode sair da tela (A13). Antes de publicar, toda foto é rascunho e sai.
     /// Depois de publicar, só sai foto que ainda não está no recado: `.pending` ou `.failed`.
     /// Uma `.uploaded` já foi confirmada no servidor e continua no recado; tirá-la só daqui
-    /// faria a pessoa achar que ela saiu. Uma `.uploading` está em voo.
+    /// faria a pessoa achar que ela saiu. Uma `.uploading` está em voo. Uma `.failed` com
+    /// chave à espera de confirm pode já estar no recado, então também não sai.
     func canRemovePhoto(id: UUID) -> Bool {
         guard let photo = stagedPhotos.first(where: { $0.id == id }) else { return false }
         guard isRecadoPublished else { return true }
         switch photo.uploadState {
-        case .pending, .failed: return true
+        case .pending: return true
+        case .failed: return photo.unconfirmedObjectKey == nil
         case .uploading, .uploaded: return false
         }
     }
@@ -353,11 +360,13 @@ final class ComposeRecadoViewModel {
         // A13: o recado desta tela já existe. Tocar de novo nunca cria nem salva outra vez:
         // devolve as fotos que falharam para a fila e as envia para o MESMO recado. Não chama
         // `onSuccess` de novo (o feed já recebeu o recado; inserir de novo duplicaria o
-        // cartão) e não revalida o lembrete, que o servidor já aceitou.
+        // cartão) e não revalida o lembrete, que o servidor já aceitou. Foto que subiu e não
+        // foi confirmada é confirmada de novo com a mesma chave antes de tudo.
         if let recadoID = lastKnownRecadoID {
             isSubmitting = true
             errorMessage = nil
             defer { isSubmitting = false }
+            await reconfirmUnconfirmedPhotos(recadoID: recadoID)
             requeueFailedPhotos()
             await uploadPendingPhotos(recadoID: recadoID)
             return finishPublication(closeCompose: closeCompose)
@@ -406,12 +415,26 @@ final class ComposeRecadoViewModel {
         guard let recadoID = lastKnownRecadoID else { return }
         guard let index = stagedPhotos.firstIndex(where: { $0.id == photoID }) else { return }
         guard stagedPhotos[index].uploadState == .failed else { return }
-        let photo = stagedPhotos[index]
+        // A13: os bytes desta foto já subiram e só o confirm falhou. Confirma de novo a mesma
+        // chave; link novo só se o servidor disser que ela não chegou.
+        if stagedPhotos[index].unconfirmedObjectKey != nil {
+            await reconfirmUnconfirmedPhotos(recadoID: recadoID, onlyPhotoID: photoID)
+            guard let after = stagedPhotos.first(where: { $0.id == photoID }),
+                  after.uploadState == .failed, after.unconfirmedObjectKey == nil else {
+                if !stagedPhotos.contains(where: { $0.uploadState == .failed }) {
+                    errorMessage = nil
+                }
+                return
+            }
+        }
+        // `stagedPhotos` pode ter mudado durante o `await` acima; o `index` antigo não vale mais.
+        guard let photo = stagedPhotos.first(where: { $0.id == photoID }) else { return }
         // Em voo desde o pedido do link até o confirm voltar (A13): sem isso, o botão de
         // enviar pegaria a mesma foto ainda marcada como falha e ela subiria duas vezes, ou
         // fecharia a tela com o confirm em voo.
         setUploadState(photoID: photo.id, to: .uploading)
 
+        var uploadedKey: String?
         do {
             let presigned = try await apiClient.presignPhotoUploads(
                 recadoID: recadoID,
@@ -422,6 +445,7 @@ final class ComposeRecadoViewModel {
                 return
             }
             try await photoUploadService.upload(data: photo.data, to: upload.uploadURL, contentType: photo.contentType)
+            uploadedKey = upload.objectKey
             // A data de captura é a da ÚNICA foto envolvida na retentativa — lida da própria
             // `StagedPhoto`, nunca de outra da mesma sessão de compose (D-11).
             _ = try await apiClient.confirmPhotoUploads(
@@ -432,8 +456,11 @@ final class ComposeRecadoViewModel {
             if !stagedPhotos.contains(where: { $0.uploadState == .failed }) {
                 errorMessage = nil
             }
-        } catch {
+        } catch APIClientError.apiError(.photoNotUploaded) {
             setUploadState(photoID: photo.id, to: .failed)
+        } catch {
+            // Se os bytes já subiram, a falha foi no confirm: guarda a chave (A13).
+            markConfirmFailed(photoID: photo.id, objectKey: uploadedKey)
         }
     }
 
@@ -481,6 +508,34 @@ final class ComposeRecadoViewModel {
     }
 
     // MARK: - Envio de fotos (privado)
+
+    /// Confirma de novo, com a mesma chave, cada foto `.failed` que guardou chave (A13). Um
+    /// pedido por foto: num lote, uma chave faltando faria o servidor recusar todas, e não
+    /// daria para saber quais das outras já estavam gravadas. `onlyPhotoID` restringe a uma
+    /// foto (retentativa por foto); `nil` cobre todas (botão principal).
+    private func reconfirmUnconfirmedPhotos(recadoID: UUID, onlyPhotoID: UUID? = nil) async {
+        let targets = stagedPhotos.filter { photo in
+            photo.uploadState == .failed && photo.unconfirmedObjectKey != nil
+                && (onlyPhotoID == nil || photo.id == onlyPhotoID)
+        }
+        for photo in targets {
+            guard let key = photo.unconfirmedObjectKey else { continue }
+            setUploadState(photoID: photo.id, to: .uploading)
+            do {
+                // A data de captura vai da própria `StagedPhoto` (D-11), como nos outros confirms.
+                _ = try await apiClient.confirmPhotoUploads(
+                    recadoID: recadoID,
+                    photos: [ConfirmPhotoUploadItem(objectKey: key, capturedAt: photo.capturedAt)]
+                )
+                setUploadState(photoID: photo.id, to: .uploaded(objectKey: key))
+            } catch APIClientError.apiError(.photoNotUploaded) {
+                markConfirmFailed(photoID: photo.id, objectKey: nil)
+            } catch {
+                markConfirmFailed(photoID: photo.id, objectKey: key)
+                errorMessage = FMCopy.muralComposePhotoUploadPartialFailure
+            }
+        }
+    }
 
     private func uploadPendingPhotos(recadoID: UUID) async {
         let pending = stagedPhotos.filter { $0.uploadState == .pending }
@@ -536,10 +591,15 @@ final class ComposeRecadoViewModel {
             if anyUploadFailed {
                 errorMessage = FMCopy.muralComposePhotoUploadPartialFailure
             }
+        } catch APIClientError.apiError(.photoNotUploaded) {
+            // Confirm recusado porque os bytes não chegaram (T-02-45): o servidor não gravou
+            // nada, então a chave não serve mais e a foto volta a subir do zero.
+            markFailed(keys: uploadedItems.map(\.objectKey), keepKeyForReconfirm: false)
+            errorMessage = FMCopy.muralComposePhotoUploadPartialFailure
         } catch {
-            // Confirm recusado (ex.: .photoNotUploaded, T-02-45) — as chaves desta chamada
-            // voltam para `failed`, a falha nunca é silenciosa.
-            markFailed(keys: uploadedItems.map(\.objectKey))
+            // Motivo desconhecido (rede caiu, servidor fora): o servidor pode ter gravado e só
+            // a resposta se perdido. A chave fica guardada para confirmar de novo (A13).
+            markFailed(keys: uploadedItems.map(\.objectKey), keepKeyForReconfirm: true)
             errorMessage = FMCopy.muralComposePhotoUploadPartialFailure
         }
     }
@@ -547,20 +607,34 @@ final class ComposeRecadoViewModel {
     private func setUploadState(photoID: UUID, to state: StagedPhoto.UploadState) {
         guard let index = stagedPhotos.firstIndex(where: { $0.id == photoID }) else { return }
         stagedPhotos[index].uploadState = state
+        // A chave à espera de confirm só vale em `.failed`; qualquer outro estado a apaga.
+        if state != .failed { stagedPhotos[index].unconfirmedObjectKey = nil }
     }
 
-    private func markFailed(keys: [String]) {
+    /// Foto que subiu e não foi confirmada (A13): volta a `.failed` guardando a chave para
+    /// confirmar de novo, ou sem chave (`nil`) quando o servidor disse que ela não chegou.
+    private func markConfirmFailed(photoID: UUID, objectKey: String?) {
+        guard let index = stagedPhotos.firstIndex(where: { $0.id == photoID }) else { return }
+        stagedPhotos[index].uploadState = .failed
+        stagedPhotos[index].unconfirmedObjectKey = objectKey
+    }
+
+    private func markFailed(keys: [String], keepKeyForReconfirm: Bool) {
         for index in stagedPhotos.indices {
             if case .uploaded(let key) = stagedPhotos[index].uploadState, keys.contains(key) {
                 stagedPhotos[index].uploadState = .failed
+                stagedPhotos[index].unconfirmedObjectKey = keepKeyForReconfirm ? key : nil
             }
         }
     }
 
-    /// Devolve toda foto `.failed` para a fila (`.pending`) antes de um reenvio pelo botão
-    /// principal (A13).
+    /// Devolve para a fila (`.pending`) toda foto `.failed` sem chave à espera de confirm,
+    /// antes de um reenvio pelo botão principal (A13). Uma que continua com chave (o confirm
+    /// de novo falhou por motivo desconhecido) fica `.failed`: subir de novo daria chave nova
+    /// e a foto em dobro no recado.
     private func requeueFailedPhotos() {
-        for index in stagedPhotos.indices where stagedPhotos[index].uploadState == .failed {
+        for index in stagedPhotos.indices
+        where stagedPhotos[index].uploadState == .failed && stagedPhotos[index].unconfirmedObjectKey == nil {
             stagedPhotos[index].uploadState = .pending
         }
     }

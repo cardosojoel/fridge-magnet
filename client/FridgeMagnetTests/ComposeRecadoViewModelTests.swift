@@ -205,9 +205,17 @@ private actor ComposeGatedTransport: APIClientTransport {
 /// Prova que, com uma retentativa por foto em voo (esperando o link ou o confirm), o botão
 /// de enviar não manda a mesma foto de novo nem fecha a tela. Use um portão por teste.
 private actor ComposePhotoGateTransport: APIClientTransport {
+    /// Como o N-ésimo confirm falha (A13, Task 3): servidor fora (500 sem corpo, motivo
+    /// desconhecido, então a foto pode já ter sido gravada) ou "a foto não chegou".
+    enum ConfirmFailure: Sendable {
+        case serverDown
+        case notUploaded
+    }
+
     private let recado: RecadoDTO
     private let gatedPresignCall: Int?
     private let gatedConfirmCall: Int?
+    private let confirmFailures: [Int: ConfirmFailure]
     private var continuation: CheckedContinuation<Void, Never>?
     private var released = false
     private(set) var isWaiting = false
@@ -217,10 +225,14 @@ private actor ComposePhotoGateTransport: APIClientTransport {
     /// Chaves de cada corpo de confirm, na ordem das chamadas.
     private(set) var confirmedKeyBatches: [[String]] = []
 
-    init(recado: RecadoDTO, gatedPresignCall: Int? = nil, gatedConfirmCall: Int? = nil) {
+    init(
+        recado: RecadoDTO, gatedPresignCall: Int? = nil, gatedConfirmCall: Int? = nil,
+        confirmFailures: [Int: ConfirmFailure] = [:]
+    ) {
         self.recado = recado
         self.gatedPresignCall = gatedPresignCall
         self.gatedConfirmCall = gatedConfirmCall
+        self.confirmFailures = confirmFailures
     }
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -246,6 +258,15 @@ private actor ComposePhotoGateTransport: APIClientTransport {
             let body = try decoder.decode(ConfirmPhotoUploadRequest.self, from: request.httpBody ?? Data())
             confirmedKeyBatches.append(body.photos.map(\.objectKey))
             if confirmCount == gatedConfirmCall { await waitUntilReleased() }
+            switch confirmFailures[confirmCount] {
+            case .serverDown:
+                return (Data(), HTTPURLResponse(url: url, statusCode: 500, httpVersion: nil, headerFields: nil)!)
+            case .notUploaded:
+                let data = try ServerWire.encoder.encode(APIErrorResponse(code: .photoNotUploaded, message: "erro de teste"))
+                return (data, HTTPURLResponse(url: url, statusCode: 409, httpVersion: nil, headerFields: nil)!)
+            case nil:
+                break
+            }
             let dtos = body.photos.enumerated().map { index, item in
                 ConfirmedPhotoDTO(id: UUID(), position: index, capturedAt: item.capturedAt ?? Date())
             }
@@ -1602,6 +1623,123 @@ final class ComposeRecadoViewModelTests: XCTestCase {
         XCTAssertEqual(sut.stagedPhotos.map(\.id), [uploaded.id])
         XCTAssertEqual(sut.submitLabel, FMCopy.muralComposeDoneCTA)
         XCTAssertNil(sut.errorMessage, "não sobrou foto para enviar: a mensagem de falha sai junto")
+    }
+
+    private func makeGatedPhotoSut(
+        _ gated: ComposePhotoGateTransport, uploadTransport: PhotoUploadOutcomeTransport
+    ) -> ComposeRecadoViewModel {
+        let sut = ComposeRecadoViewModel(
+            mode: .new,
+            apiClient: APIClient(transport: gated, baseURL: url()),
+            photoUploadService: PhotoUploadService(transport: uploadTransport)
+        )
+        sut.text = "Confirm perdido"
+        return sut
+    }
+
+    func testSecondTapReconfirmsTheSameKeyInsteadOfUploadingAgain() async throws {
+        let gated = ComposePhotoGateTransport(recado: makeRecado(text: "Confirm perdido"), confirmFailures: [1: .serverDown])
+        let uploadTransport = PhotoUploadOutcomeTransport()
+        let sut = makeGatedPhotoSut(gated, uploadTransport: uploadTransport)
+        sut.addPhotos([makeInput()])
+
+        let first = await sut.submit { _ in }
+        XCTAssertEqual(first, .publishedWithPhotoFailures)
+        let photo = try XCTUnwrap(sut.stagedPhotos.first)
+        XCTAssertEqual(photo.uploadState, .failed)
+        XCTAssertEqual(photo.unconfirmedObjectKey, "key-0", "os bytes subiram; a chave fica guardada para confirmar de novo")
+        XCTAssertFalse(sut.canRemovePhoto(id: photo.id), "a foto pode já estar no recado; tirá-la da tela enganaria a pessoa")
+        XCTAssertEqual(sut.submitLabel, FMCopy.muralComposeRetryPhotosCTA)
+
+        var closeCount = 0
+        let second = await sut.submit(onSuccess: { _ in }, closeCompose: { closeCount += 1 })
+
+        XCTAssertEqual(second, .published)
+        XCTAssertEqual(closeCount, 1)
+        let presignCount = await gated.presignCount
+        let uploadCount = await uploadTransport.callCount
+        let batches = await gated.confirmedKeyBatches
+        XCTAssertEqual(presignCount, 1, "nenhum link novo: link novo daria chave nova, e o recado ficaria com a foto em dobro")
+        XCTAssertEqual(uploadCount, 1, "os bytes nunca sobem de novo")
+        XCTAssertEqual(batches, [["key-0"], ["key-0"]], "o segundo confirm repete a mesma chave, que o servidor ignora se já gravou")
+        XCTAssertEqual(sut.stagedPhotos.first?.uploadState, .uploaded(objectKey: "key-0"))
+        XCTAssertNil(sut.stagedPhotos.first?.unconfirmedObjectKey)
+        XCTAssertNil(sut.errorMessage)
+    }
+
+    func testReconfirmAnsweredAsNotUploadedFallsBackToAFreshUpload() async {
+        let gated = ComposePhotoGateTransport(
+            recado: makeRecado(text: "Confirm perdido"),
+            confirmFailures: [1: .serverDown, 2: .notUploaded]
+        )
+        let uploadTransport = PhotoUploadOutcomeTransport()
+        let sut = makeGatedPhotoSut(gated, uploadTransport: uploadTransport)
+        sut.addPhotos([makeInput()])
+
+        await sut.submit { _ in }
+        let second = await sut.submit { _ in }
+
+        XCTAssertEqual(second, .published, "a foto não estava no armazenamento: sobe do zero no mesmo toque")
+        let presignCount = await gated.presignCount
+        let confirmCount = await gated.confirmCount
+        let uploadCount = await uploadTransport.callCount
+        let createCount = await gated.createCount
+        XCTAssertEqual(presignCount, 2)
+        XCTAssertEqual(confirmCount, 3, "confirm perdido, confirm de novo recusado e confirm da foto nova")
+        XCTAssertEqual(uploadCount, 2)
+        XCTAssertEqual(createCount, 1)
+        XCTAssertEqual(sut.stagedPhotos.first?.uploadState, .uploaded(objectKey: "key-0"))
+    }
+
+    func testReconfirmThatFailsAgainKeepsTheKeyAndNeverUploadsAgain() async throws {
+        let gated = ComposePhotoGateTransport(
+            recado: makeRecado(text: "Confirm perdido"),
+            confirmFailures: [1: .serverDown, 2: .serverDown]
+        )
+        let uploadTransport = PhotoUploadOutcomeTransport()
+        let sut = makeGatedPhotoSut(gated, uploadTransport: uploadTransport)
+        sut.addPhotos([makeInput()])
+        await sut.submit { _ in }
+
+        let second = await sut.submit { _ in }
+
+        XCTAssertEqual(second, .publishedWithPhotoFailures)
+        let photo = try XCTUnwrap(sut.stagedPhotos.first)
+        XCTAssertEqual(photo.uploadState, .failed)
+        XCTAssertEqual(photo.unconfirmedObjectKey, "key-0", "motivo desconhecido de novo: a chave continua guardada")
+        XCTAssertFalse(sut.canRemovePhoto(id: photo.id))
+        XCTAssertEqual(sut.errorMessage, FMCopy.muralComposePhotoUploadPartialFailure)
+        let presignAfterSecond = await gated.presignCount
+        let uploadAfterSecond = await uploadTransport.callCount
+        XCTAssertEqual(presignAfterSecond, 1, "a foto com chave não volta para a fila: subir de novo daria a foto em dobro")
+        XCTAssertEqual(uploadAfterSecond, 1)
+
+        let third = await sut.submit { _ in }
+
+        XCTAssertEqual(third, .published)
+        let batches = await gated.confirmedKeyBatches
+        XCTAssertEqual(batches, [["key-0"], ["key-0"], ["key-0"]])
+        XCTAssertEqual(sut.stagedPhotos.first?.uploadState, .uploaded(objectKey: "key-0"))
+    }
+
+    func testPerPhotoRetryAlsoReconfirmsTheSameKey() async throws {
+        let gated = ComposePhotoGateTransport(recado: makeRecado(text: "Confirm perdido"), confirmFailures: [1: .serverDown])
+        let uploadTransport = PhotoUploadOutcomeTransport()
+        let sut = makeGatedPhotoSut(gated, uploadTransport: uploadTransport)
+        sut.addPhotos([makeInput()])
+        await sut.submit { _ in }
+        let photoID = try XCTUnwrap(sut.stagedPhotos.first?.id)
+
+        await sut.retryUpload(photoID: photoID)
+
+        let presignCount = await gated.presignCount
+        let uploadCount = await uploadTransport.callCount
+        let batches = await gated.confirmedKeyBatches
+        XCTAssertEqual(presignCount, 1, "a retentativa por foto também confirma a mesma chave antes de pedir link")
+        XCTAssertEqual(uploadCount, 1)
+        XCTAssertEqual(batches, [["key-0"], ["key-0"]])
+        XCTAssertEqual(sut.stagedPhotos.first?.uploadState, .uploaded(objectKey: "key-0"))
+        XCTAssertNil(sut.errorMessage)
     }
 }
 
