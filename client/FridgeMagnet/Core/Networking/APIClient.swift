@@ -24,6 +24,10 @@ enum APIClientError: Error, Equatable {
     /// A sessão local não pôde ser renovada (refresh ausente, expirado ou revogado no
     /// servidor) — quem chamou deve tratar isso como "sessão encerrada", nunca repetir.
     case sessionExpired
+    /// O Keychain não pôde ser lido agora (por exemplo, aparelho ainda não desbloqueado desde
+    /// que ligou). NÃO é sessão encerrada: a sessão pode estar guardada; quem chamou trata como
+    /// falha passageira.
+    case sessionUnavailable
     /// Resposta HTTP com status de erro que não é 401-tratável-por-renovação.
     case http(status: Int)
     /// O corpo da resposta não decodificou como o tipo esperado.
@@ -34,11 +38,11 @@ enum APIClientError: Error, Equatable {
     case apiError(APIErrorCode)
 }
 
-/// Cliente HTTP do FridgeMagnet (D-09, D-10, D-12). `actor` para serializar renovações de 401
-/// concorrentes: dez requests que recebem 401 ao mesmo tempo devem produzir uma única
-/// chamada a `/auth/refresh`, nunca dez — sem isso, rotações concorrentes do mesmo refresh
-/// token acionariam a detecção de reuso do plano 01-04 e derrubariam a sessão legítima do
-/// membro (T-05-09, 01-RESEARCH.md).
+/// Cliente HTTP do FridgeMagnet (D-09, D-10, D-12). As telas criam quantas instâncias
+/// quiserem: a renovação de 401 e os avisos de sessão não são estado da instância, moram em
+/// `SessionCoordinator` (achado A3 do code review de 06/11/2026). Todo `APIClient()` do app
+/// divide `SessionCoordinator.shared`, então dez requisições recusadas ao mesmo tempo, em
+/// qualquer tela, produzem uma única chamada a `/auth/refresh` (F1-03, T-05-09).
 ///
 /// Zero-trust do `.claude/CLAUDE.md`: este arquivo manda um token de provedor e recebe uma
 /// sessão — nenhuma decisão de autorização é tomada aqui, e nenhum detalhe de arquitetura do
@@ -46,30 +50,39 @@ enum APIClientError: Error, Equatable {
 actor APIClient {
     private let transport: APIClientTransport
     private let baseURL: URL
-    private var refreshTask: Task<TokenPair, Error>?
-    private var onSessionExpired: (@Sendable () async -> Void)?
-    private var onSessionEstablished: (@Sendable () async -> Void)?
+    /// Dono da renovação e dos avisos de sessão. `nonisolated` para os testes conferirem, sem
+    /// `await`, que o app inteiro divide o mesmo.
+    nonisolated let session: SessionCoordinator
 
-    init(transport: APIClientTransport = URLSessionTransport(), baseURL: URL = APIConfiguration.baseURL) {
+    /// O que o app usa (telas, view models, `AppDelegate`): servidor real e o coordenador de
+    /// sessão do app inteiro.
+    init() {
+        self.transport = URLSessionTransport()
+        self.baseURL = APIConfiguration.baseURL
+        self.session = .shared
+    }
+
+    /// Para testes: transporte falso e, por padrão, um coordenador só desta instância — um
+    /// teste nunca renova nem avisa pelo coordenador do app que hospeda a suíte. Quem quer
+    /// provar o compartilhamento passa o mesmo `session` para duas instâncias.
+    init(transport: APIClientTransport, baseURL: URL, session: SessionCoordinator = SessionCoordinator()) {
         self.transport = transport
         self.baseURL = baseURL
+        self.session = session
     }
 
-    /// `SessionStore` registra aqui o que fazer quando a sessão local é encerrada pelo
-    /// próprio `APIClient` (renovação falhou) — nunca o inverso, `APIClient` nunca importa
-    /// `SessionStore` diretamente, para não inverter a direção de dependência
-    /// networking → estado de app.
-    func setSessionExpiredHandler(_ handler: @escaping @Sendable () async -> Void) {
-        onSessionExpired = handler
+    /// `SessionStore` registra aqui o que fazer quando a sessão acaba (renovação recusada ou
+    /// sessão já apagada), em qualquer instância que divida o mesmo coordenador. `APIClient`
+    /// nunca importa `SessionStore`: a dependência vai de networking para estado de app.
+    nonisolated func setSessionExpiredHandler(_ handler: @escaping @Sendable () async -> Void) async {
+        await session.setSessionExpiredHandler(handler)
     }
 
-    /// `PushRegistrationService` registra aqui (plano 01-12, D-15) — chamado sempre que este
-    /// `APIClient` grava um novo par de tokens no Keychain, o que cobre exatamente os dois
-    /// momentos que D-15 exige reregistro: um novo login bem-sucedido (`createSession`) e
-    /// uma renovação de sessão bem-sucedida (`doRefresh`). Mesma direção de dependência do
-    /// `onSessionExpired` acima: `APIClient` nunca importa `PushRegistrationService`.
-    func setSessionEstablishedHandler(_ handler: @escaping @Sendable () async -> Void) {
-        onSessionEstablished = handler
+    /// `PushRegistrationService` registra aqui (plano 01-12, D-15): chamado a cada login
+    /// (`createSession`) e a cada renovação bem-sucedida, de qualquer instância que divida o
+    /// mesmo coordenador. Mesma direção de dependência do aviso acima.
+    nonisolated func setSessionEstablishedHandler(_ handler: @escaping @Sendable () async -> Void) async {
+        await session.setSessionEstablishedHandler(handler)
     }
 
     // MARK: - Rotas
@@ -91,7 +104,7 @@ actor APIClient {
         }
         let session = try Self.decode(SessionResponse.self, from: data)
         KeychainTokenStore.save(TokenPair(accessToken: session.accessToken, refreshToken: session.refreshToken))
-        await onSessionEstablished?()
+        await self.session.sessionEstablished()
         return session
     }
 
@@ -501,7 +514,7 @@ actor APIClient {
     /// não havia sessão salva) para quem quiser esperar por ela; falha de rede é ignorada.
     /// Ler e apagar é uma operação só (`take`): uma renovação de outra tela que responda no
     /// meio não deixa o par dela guardado, e a renovação que responder depois descarta o par
-    /// (`doRefresh`).
+    /// (`SessionCoordinator.refresh`).
     func beginLogout(apnsToken: String? = nil) -> Task<Void, Never>? {
         guard let pair = KeychainTokenStore.take() else { return nil }
         let body = try? Self.encoder.encode(LogoutRequest(refreshToken: pair.refreshToken, apnsToken: apnsToken))
@@ -522,75 +535,45 @@ actor APIClient {
         body: Data?,
         requiresAuth: Bool
     ) async throws -> (Data, HTTPURLResponse) {
-        let accessToken = requiresAuth ? KeychainTokenStore.read()?.accessToken : nil
-        let request = Self.buildRequest(baseURL: baseURL, path: path, method: method, body: body, accessToken: accessToken)
+        // O token e o número da sessão saem da mesma leitura: no 401, o coordenador só renova
+        // se a sessão guardada ainda for a desta requisição.
+        let stored = requiresAuth ? KeychainTokenStore.readWithSessionNumber() : nil
+        let request = Self.buildRequest(baseURL: baseURL, path: path, method: method, body: body, accessToken: stored?.pair?.accessToken)
         let (data, response) = try await transport.send(request)
 
         // Rotas não-autenticadas (ex.: /auth/session) nunca tentam renovar em 401 — um 401
         // ali é "credencial de provedor inválida", não "sessão do FridgeMagnet expirada".
-        guard requiresAuth, response.statusCode == 401 else {
+        guard let stored, response.statusCode == 401 else {
             return (data, response)
         }
 
-        // Uma única retentativa (T-05-05): se a renovação falhar, o erro sobe e a sessão já
-        // foi encerrada por `doRefresh`. Se a retentativa também vier 401, devolvemos essa
-        // resposta sem tentar de novo — evita laço infinito.
-        let newPair = try await performRefresh()
+        // Uma única retentativa (T-05-05): se a renovação falhar, o erro sobe e o coordenador
+        // já encerrou a sessão (ou, com o Keychain ilegível, não mexeu em nada). Se a
+        // retentativa também vier 401, devolvemos essa resposta sem tentar de novo — evita
+        // laço infinito.
+        let newPair = try await session.refresh(
+            forSession: stored.sessionNumber,
+            using: { refreshToken in try await self.requestRefresh(refreshToken: refreshToken) },
+            revokeDiscarded: { pair in await self.revokeDiscardedSession(pair) }
+        )
         let retryRequest = Self.buildRequest(baseURL: baseURL, path: path, method: method, body: body, accessToken: newPair.accessToken)
         return try await transport.send(retryRequest)
     }
 
-    /// Serializa renovações concorrentes: a primeira chamada cria a `Task` de renovação e a
-    /// guarda; chamadas concorrentes seguintes encontram a `Task` já em voo e só aguardam o
-    /// mesmo resultado, em vez de disparar uma segunda chamada a `/auth/refresh`.
-    private func performRefresh() async throws -> TokenPair {
-        if let existing = refreshTask {
-            return try await existing.value
-        }
-        let task = Task { try await self.doRefresh() }
-        refreshTask = task
-        do {
-            let pair = try await task.value
-            refreshTask = nil
-            return pair
-        } catch {
-            refreshTask = nil
-            throw error
-        }
-    }
-
-    private func doRefresh() async throws -> TokenPair {
-        guard let current = KeychainTokenStore.read() else {
-            throw APIClientError.sessionExpired
-        }
-        let body = try Self.encoder.encode(RefreshRequest(refreshToken: current.refreshToken))
+    /// Só o pedido HTTP de renovação, para `SessionCoordinator.refresh(using:revokeDiscarded:)`:
+    /// Keychain, avisos e a garantia de uma renovação por vez ficam no coordenador.
+    private func requestRefresh(refreshToken: String) async throws -> SessionCoordinator.RefreshOutcome {
+        let body = try Self.encoder.encode(RefreshRequest(refreshToken: refreshToken))
         let request = Self.buildRequest(baseURL: baseURL, path: "api/v1/auth/refresh", method: "POST", body: body, accessToken: nil)
         let (data, response) = try await transport.send(request)
-        // Enquanto a resposta vinha, a pessoa pode ter saído da conta ou entrado de novo, em
-        // qualquer instância de `APIClient` (todas usam a mesma sessão guardada). Por isso a
-        // renovação só grava ou apaga se a sessão guardada ainda for a que ela apresentou,
-        // numa comparação e gravação sem espera no meio (`KeychainTokenStore`). Se mudou, a
-        // requisição que esperava termina como sessão encerrada e a sessão nova fica como
-        // está.
+        // O servidor colapsa token inexistente/expirado/revogado no mesmo 401 — não há motivo
+        // para diferenciar aqui. Qualquer resposta que não seja 200 significa "esta sessão
+        // acabou".
         guard response.statusCode == 200 else {
-            // SessionService (01-04) colapsa token inexistente/expirado/revogado no mesmo
-            // 401 — não há motivo para diferenciar aqui. Qualquer resposta que não seja 200
-            // significa "esta sessão acabou": apaga o Keychain e avisa quem está observando,
-            // mas só se ela ainda for a guardada; a recusa de uma sessão que já saiu não
-            // derruba a que entrou depois.
-            if KeychainTokenStore.delete(ifRefreshTokenIs: current.refreshToken) {
-                await onSessionExpired?()
-            }
-            throw APIClientError.sessionExpired
+            return .rejected
         }
-        let session = try Self.decode(SessionResponse.self, from: data)
-        let pair = TokenPair(accessToken: session.accessToken, refreshToken: session.refreshToken)
-        guard KeychainTokenStore.replace(ifRefreshTokenIs: current.refreshToken, with: pair) else {
-            revokeDiscardedSession(pair)
-            throw APIClientError.sessionExpired
-        }
-        await onSessionEstablished?()
-        return pair
+        let renewed = try Self.decode(SessionResponse.self, from: data)
+        return .renewed(TokenPair(accessToken: renewed.accessToken, refreshToken: renewed.refreshToken))
     }
 
     /// O servidor emitiu um par que o aparelho não vai guardar (a sessão mudou durante a

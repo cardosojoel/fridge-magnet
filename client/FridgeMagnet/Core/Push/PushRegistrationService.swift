@@ -124,10 +124,10 @@ enum PushPrimerFlag {
 @MainActor
 @Observable
 final class PushRegistrationService {
-    /// Exposto (não `private`) para `RootView` (plano 01-12, Task 2) construir `SessionStore`
-    /// sobre o mesmo `APIClient` desta instância — só assim o hook de D-15
-    /// (`setSessionEstablishedHandler`) observa de verdade o login/renovação que `SessionStore`
-    /// dispara, em vez de um segundo `APIClient` desconectado.
+    /// Exposto (não `private`) para `RootView` construir `SessionStore` sobre esta mesma
+    /// instância. Não é mais isso que liga os dois: todo `APIClient()` divide o coordenador de
+    /// sessão do app, e o reregistro (`setSessionEstablishedHandler`) vê os logins e as
+    /// renovações de qualquer tela.
     let apiClient: APIClient
 
     private let notificationCenter: any PushAuthorizationRequesting
@@ -284,9 +284,11 @@ final class PushRegistrationService {
         isSignedOutOnDevice = false
     }
 
-    /// Handler registrado em `APIClient.setSessionEstablishedHandler` — dispara a cada login
-    /// (`createSession`) e a cada renovação de sessão (`doRefresh`) bem-sucedidos (D-15). Sem
-    /// device token conhecido ainda (ex.: permissão nunca concedida), não há nada a reenviar.
+    /// Handler registrado em `APIClient.setSessionEstablishedHandler` (o aviso mora em
+    /// `SessionCoordinator`) — dispara a cada login (`createSession`) e a cada renovação de
+    /// sessão bem-sucedida de qualquer tela (`SessionCoordinator.refresh(using:revokeDiscarded:)`)
+    /// (D-15), numa tarefa própria que não herda o cancelamento da tela. Sem device token
+    /// conhecido ainda (ex.: permissão nunca concedida), não há nada a reenviar.
     private func reregisterKnownDeviceTokenIfAny() async {
         guard let hexToken = PushDeviceTokenStore.read() else { return }
         await performRegistration(hexToken: hexToken)

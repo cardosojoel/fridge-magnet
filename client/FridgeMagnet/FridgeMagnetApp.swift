@@ -10,12 +10,12 @@ import AppKit
 /// Ponte entre o delegate de app do SO (única forma de receber
 /// `didRegisterForRemoteNotificationsWithDeviceToken`/
 /// `didFailToRegisterForRemoteNotificationsWithError`, plano 01-12, D-15) e
-/// `PushRegistrationService`. Dona da única instância de `PushRegistrationService`/
-/// `APIClient` do app inteiro — `FridgeMagnetApp`/`RootView` leem a mesma instância via
+/// `PushRegistrationService`. Dona da única instância de `PushRegistrationService` do app
+/// inteiro — `FridgeMagnetApp`/`RootView` leem a mesma instância via
 /// `@UIApplicationDelegateAdaptor`/`@NSApplicationDelegateAdaptor` (`appDelegate.pushRegistrationService`),
-/// nunca criam uma segunda. Sem isto, `RootView` teria seu próprio `APIClient` desconectado
-/// e o hook de reregistro em login/renovação (`APIClient.setSessionEstablishedHandler`)
-/// nunca veria os logins de verdade.
+/// nunca criam uma segunda. O `APIClient()` dela divide com todas as telas o coordenador de
+/// sessão do app (`SessionCoordinator.shared`), e é por ele que o reregistro
+/// (`setSessionEstablishedHandler`) vê os logins e as renovações de qualquer tela.
 @MainActor
 final class AppDelegate: NSObject {
     let pushRegistrationService = PushRegistrationService(apiClient: APIClient())
