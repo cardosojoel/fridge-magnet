@@ -53,8 +53,16 @@ final class MentionPickerViewModel {
         }
     }
 
+    /// "Concluir" só vale com a lista carregada (B20, último caminho do A11): carregando ou em
+    /// erro, `selectedMentions` sai vazio, e confirmar apagaria no compose as marcações que já
+    /// existiam. Fechar a folha sem confirmar continua preservando o que havia.
+    var canConfirm: Bool {
+        guard case .loaded = state else { return false }
+        return true
+    }
+
     /// Conjunto final a devolver ao compose, na ordem de seleção — só resolve nomes se a
-    /// lista de membros já carregou.
+    /// lista de membros já carregou (`canConfirm`).
     var selectedMentions: [MentionDTO] {
         guard case .loaded(let members) = state else { return [] }
         let membersByUserID = Dictionary(uniqueKeysWithValues: members.map { ($0.userID, $0) })
@@ -194,13 +202,17 @@ struct MentionPickerView: View {
         }
     }
 
+    /// Desabilitado fora da lista carregada (`viewModel.canConfirm`, B20): confirmar ali
+    /// devolveria nenhuma marcação e apagaria as que o recado já tinha.
     private var confirmButton: some View {
         Button {
+            guard viewModel.canConfirm else { return }
             onConfirm(viewModel.selectedMentions)
             dismiss()
         } label: {
             Text(FMCopy.doneButtonLabel)
         }
         .buttonStyle(.md(.filled, fullWidth: true))
+        .disabled(!viewModel.canConfirm)
     }
 }
