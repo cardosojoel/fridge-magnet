@@ -1593,4 +1593,59 @@ final class MuralFeedViewModelTests: XCTestCase {
         XCTAssertEqual(center.removedIdentifiers, removedBeforeAnswer, "a resposta da sessão anterior não remove nada")
         XCTAssertEqual(center.pendingRequests.map(\.identifier), [identifier])
     }
+
+    /// Corrida da resposta atrasada: a consulta sai quando o recado ainda está arquivado (o
+    /// servidor não o devolve), e, enquanto ela está a caminho, o recado volta (desarquivado)
+    /// e uma reconciliação mais nova o agenda de novo. A resposta antiga não pode cancelar
+    /// esse lembrete — mas continua podando o recado que ninguém reconciliou desde a saída.
+    func testLatePruneAnswerKeepsReminderOfRecadoReconciledAfterTheLookupLeft() async {
+        let goneID = UUID()
+        let goneIdentifier = RecadoReminderScheduler.requestIdentifier(for: goneID)
+        let returning = makeRecado(sequence: 1, eventAt: Date().addingTimeInterval(86_400), remindOffsetSeconds: 900)
+        let returningIdentifier = RecadoReminderScheduler.requestIdentifier(for: returning.id)
+        let transport = MuralFeedStubTransport(
+            firstPage: .page(RecadoFeedPage(items: [makeRecado(sequence: 3)], nextCursor: 2)),
+            cursoredPages: [2: .page(RecadoFeedPage(items: [returning], nextCursor: nil))]
+        )
+        let (sut, center) = makeReminderTestPair(transport: transport)
+        // Carga inicial com a consulta em falha (padrão do transporte): não poda nada.
+        await sut.load()
+        await sut.pruneTask?.value
+
+        center.pendingRequests = [pendingReminder(for: goneID), pendingReminder(for: returning.id)]
+        // No instante da consulta, nenhum dos dois está vivo no servidor.
+        await transport.setActiveRemindersOutcome(.success([]))
+        await transport.holdActiveReminders()
+        let prune = Task { await sut.pruneOrphanReminders() }
+        var attempts = 0
+        while await !transport.isActiveRemindersWaiting, attempts < 10_000 {
+            await Task.yield()
+            attempts += 1
+        }
+        guard await transport.isActiveRemindersWaiting else {
+            await transport.releaseActiveReminders()
+            await prune.value
+            return XCTFail("a consulta nunca ficou em voo")
+        }
+
+        // Com a consulta presa: o recado volta e é reconciliado pela página seguinte.
+        await sut.loadNextPage()
+        XCTAssertEqual(
+            Set(center.pendingRequests.map(\.identifier)), Set([goneIdentifier, returningIdentifier]),
+            "pré-condição: a reconciliação nova deixou o lembrete do recado que voltou"
+        )
+
+        await transport.releaseActiveReminders()
+        await prune.value
+
+        XCTAssertFalse(
+            center.removedIdentifiers.contains(returningIdentifier),
+            "a resposta antiga não cancela o lembrete de recado reconciliado depois de a consulta sair"
+        )
+        XCTAssertEqual(
+            center.pendingRequests.map(\.identifier), [returningIdentifier],
+            "o recado que voltou fica com lembrete; o que ninguém reconciliou é podado"
+        )
+        XCTAssertTrue(center.removedIdentifiers.contains(goneIdentifier))
+    }
 }

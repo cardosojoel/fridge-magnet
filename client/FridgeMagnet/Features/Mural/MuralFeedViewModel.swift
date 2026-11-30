@@ -107,7 +107,7 @@ final class MuralFeedViewModel {
             // Lembrete local (D-16, plano 02-15): fluxo E bloco de fixados juntos, pelo
             // mesmo motivo da união acima — um recado fixado com lembrete não pode ficar
             // sem agendamento por estar no bloco.
-            await reminderScheduler.reconcile(items + pinnedItems)
+            await reconcileReminders(items + pinnedItems)
             // Poda pelo conjunto vivo (A10) SEM segurar o retorno da carga: o indicador do
             // puxar para atualizar não espera a consulta extra. A referência fica guardada
             // para os testes aguardarem.
@@ -169,15 +169,48 @@ final class MuralFeedViewModel {
     /// Duas entradas: o fim de `load()` e a volta do app para a frente (`MuralFeedView`,
     /// `scenePhase` → `.active`), que não recarrega o feed. Duas podas ao mesmo tempo são
     /// inofensivas: cada uma só retira o que o servidor disse que não vale.
+    ///
+    /// Recado reconciliado depois de a consulta sair nunca é podado por ela: a resposta pode
+    /// ser mais velha que o lote que o reagendou (por exemplo, desarquivado e recarregado
+    /// enquanto a consulta estava a caminho). Na dúvida, o lembrete fica; a próxima poda
+    /// decide com dado novo.
     func pruneOrphanReminders() async {
         let accountMark = RecadoReminderScheduler.accountClearCount
+        let watchToken = UUID()
+        recadosReconciledDuringPrune[watchToken] = []
+        defer { recadosReconciledDuringPrune[watchToken] = nil }
         let pending = Array(
             await reminderScheduler.pendingReminderRecadoIDs().prefix(ActiveReminderLookupRequest.maxRecadoIDs)
         )
         guard !pending.isEmpty else { return }
         guard let active = try? await apiClient.activeReminderRecadoIDs(pending) else { return }
         guard accountMark == RecadoReminderScheduler.accountClearCount else { return }
-        reminderScheduler.cancelReminders(recadoIDs: pending.filter { !active.contains($0) })
+        let reconciledSince = recadosReconciledDuringPrune[watchToken] ?? []
+        reminderScheduler.cancelReminders(
+            recadoIDs: pending.filter { !active.contains($0) && !reconciledSince.contains($0) }
+        )
+    }
+
+    /// Recados reconciliados desde a saída de cada poda em voo (uma entrada por poda, criada
+    /// no começo dela e retirada no fim). Só a poda e `reconcileReminders(_:)` leem e escrevem.
+    @ObservationIgnored private var recadosReconciledDuringPrune: [UUID: Set<UUID>] = [:]
+
+    /// Única porta para reconciliar lembretes neste view model: além de repassar ao agendador,
+    /// marca os recados em toda poda em voo. Marca antes E depois do `await`: antes cobre a
+    /// reconciliação que começa com a poda já em voo; depois, a que já estava no meio quando a
+    /// poda saiu e termina antes da resposta chegar.
+    private func reconcileReminders(_ recados: [RecadoDTO]) async {
+        markReconciledForPrunesInFlight(recados)
+        await reminderScheduler.reconcile(recados)
+        markReconciledForPrunesInFlight(recados)
+    }
+
+    private func markReconciledForPrunesInFlight(_ recados: [RecadoDTO]) {
+        guard !recadosReconciledDuringPrune.isEmpty else { return }
+        let ids = recados.map(\.id)
+        for token in recadosReconciledDuringPrune.keys {
+            recadosReconciledDuringPrune[token]?.formUnion(ids)
+        }
     }
 
     /// Rolagem infinita: acrescenta a próxima página ao fim da lista, sem remover os itens
@@ -209,7 +242,7 @@ final class MuralFeedViewModel {
             // critério para o lembrete local (D-16): itens já carregados já foram
             // reconciliados na própria página.
             await fetchPhotoURLs(for: newItems)
-            await reminderScheduler.reconcile(newItems)
+            await reconcileReminders(newItems)
         } catch {
             pageState = .failed(message: FMCopy.muralFeedLoadMoreError)
         }
@@ -228,7 +261,7 @@ final class MuralFeedViewModel {
     func insertLocally(_ recado: RecadoDTO) async {
         items.insert(recado, at: 0)
         state = .loaded(items: items)
-        await reminderScheduler.reconcile([recado])
+        await reconcileReminders([recado])
     }
 
     /// A view chama isto no `.task` da própria linha, comparando com o id recebido — a
