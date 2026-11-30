@@ -288,7 +288,7 @@ final class PushRegistrationService {
 
     /// Handler registrado em `APIClient.setSessionEstablishedHandler` (o aviso mora em
     /// `SessionCoordinator`) — dispara a cada login (`createSession`) e a cada renovação de
-    /// sessão bem-sucedida de qualquer tela (`SessionCoordinator.refresh(using:revokeDiscarded:)`)
+    /// sessão bem-sucedida de qualquer tela (`SessionCoordinator.refresh(forSession:using:revokeDiscarded:)`)
     /// (D-15), numa tarefa própria que não herda o cancelamento da tela. Sem device token
     /// conhecido ainda (ex.: permissão nunca concedida), não há nada a reenviar.
     private func reregisterKnownDeviceTokenIfAny() async {

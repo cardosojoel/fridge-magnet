@@ -560,7 +560,7 @@ actor APIClient {
         return try await transport.send(retryRequest)
     }
 
-    /// Só o pedido HTTP de renovação, para `SessionCoordinator.refresh(using:revokeDiscarded:)`:
+    /// Só o pedido HTTP de renovação, para `SessionCoordinator.refresh(forSession:using:revokeDiscarded:)`:
     /// Keychain, avisos e a garantia de uma renovação por vez ficam no coordenador.
     private func requestRefresh(refreshToken: String) async throws -> SessionCoordinator.RefreshOutcome {
         let body = try Self.encoder.encode(RefreshRequest(refreshToken: refreshToken))
