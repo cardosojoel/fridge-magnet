@@ -115,7 +115,7 @@
    - **Servidor pede confirmação a um pedido sem confirmação.** Se ele responde `householdDeletionNotConfirmed` a uma saída comum (a tela achava que havia outros, ou o outro admin saiu no mesmo instante), o view model recarrega e abre o diálogo de apagar com o id da casa recarregada.
    - **Servidor recusa uma confirmação já enviada.** Se a resposta `householdDeletionNotConfirmed` vem para um pedido que já levava a confirmação (a casa em tela não é mais a casa da pessoa; ou um intermediário descartou o corpo do `DELETE`; ou o servidor ainda é antigo), o view model recarrega e mostra `householdDeleteErrorMessage`, **sem** reabrir o diálogo. Reabrir faria a pessoa confirmar de novo e receber a mesma resposta, num ciclo sem saída.
    - **403 na saída.** A casa já não existe para essa pessoa (apagada por outro aparelho dela, ou ela foi removida). O view model chama `SessionStore.refreshHouseholdState()`, que com o 403 confirmado vai à tela sem casa e limpa os lembretes. Sem isso, a aba Casa ficaria com uma casa que não existe, e toda nova tentativa receberia 403.
-   - **Sucesso (204), na saída comum e na exclusão.** O view model chama `SessionStore.householdEnded()`, que zera a casa em cache, vai para `.needsHousehold` (o `RootView` mostra criar ou entrar com código) e limpa os lembretes e avisos locais pelo `notificationClearer` do plano de push.
+   - **Sucesso (204), na saída comum e na exclusão.** O view model chama `SessionStore.householdEnded(sessionMark:)`, que zera a casa em cache, vai para `.needsHousehold` (o `RootView` mostra criar ou entrar com código) e limpa os lembretes e avisos locais pelo `notificationClearer` do plano de push.
    - **Por que não `refreshHouseholdState()`.** Hoje o sucesso chama `refreshHouseholdState()`, que só limpa se o `GET` seguinte vier 403. Sem rede, cai no ramo de falha (M1) e os lembretes da casa apagada continuariam tocando. O 204 já é a confirmação do servidor.
    - **Aparelho.** O desregistro não muda. Sair da casa não desregistra (Desenho do plano de push, item 7 (ii)), e as linhas de `device_tokens` da casa sumiram na cascata.
 7. **Aviso sem trecho do recado: decisão do Joel de 29/11/2026 (decisão 3).** Os textos e o mecanismo são decisão do planejador.
@@ -1701,7 +1701,7 @@ O `git add client/FridgeMagnet/DesignSystem` pega o arquivo onde o `FMCopy` esti
 
 **Files:**
 - Modify: `client/FridgeMagnet/Core/Networking/APIClient.swift` (`leaveHousehold`)
-- Modify: `client/FridgeMagnet/Core/Auth/SessionStore.swift` (função nova `householdEnded()`)
+- Modify: `client/FridgeMagnet/Core/Auth/SessionStore.swift` (função nova `householdEnded(sessionMark:)` e a marca `sessionMark`)
 - Modify: `client/FridgeMagnet/Features/Household/HouseholdViewModel.swift`
 - Modify: `client/FridgeMagnet/Features/Household/HouseholdView.swift` (o botão "Sair da casa" e o diálogo de saída; pelo símbolo)
 - Modify: FMCopy (quatro textos novos)
@@ -1711,7 +1711,7 @@ O `git add client/FridgeMagnet/DesignSystem` pega o arquivo onde o `FMCopy` esti
 - Consumes: `LeaveHouseholdRequest(confirmsDeletionOfHouseholdID:)` e `APIErrorCode.householdDeletionNotConfirmed` (Task 4); `SessionStore.init(apiClient:notificationClearer:)`, `SessionStore.refreshHouseholdState()` (que limpa os avisos no 403, plano de push), `FakeAccountNotificationClearer` e `SessionStubTransport` (plano de push, Task 5).
 - Produces:
   - **`APIClient`:** `func leaveHousehold(confirmingDeletionOf householdID: UUID? = nil) async throws`. Com um id, manda o corpo `LeaveHouseholdRequest(confirmsDeletionOfHouseholdID: householdID)`; com `nil`, sem corpo, como hoje.
-  - **`SessionStore`:** `func householdEnded() async`. Zera `household`, vai para `.needsHousehold` e chama `notificationClearer.clearAccountNotifications()`, sem rede.
+  - **`SessionStore`:** `var sessionMark: Int` (o `sessionGeneration` atual) e `func householdEnded(sessionMark: Int) async`. A função só age se `sessionMark == sessionGeneration`, a mesma regra de `resolveHouseholdState`: a exclusão da casa apaga as fotos antes de responder, e um 204 que chega depois de sair da conta, ou de outra conta entrar no aparelho, não pode mexer no estado nem nos avisos da sessão seguinte. Passando na guarda, zera `household`, vai para `.needsHousehold` e chama `notificationClearer.clearAccountNotifications()`, sem rede. O view model lê `sessionStore?.sessionMark` antes de enviar o pedido e o devolve no sucesso.
   - **`HouseholdViewModel`:**
     - `enum LeaveConfirmation: Equatable { case leave; case deleteHousehold(householdID: UUID) }`;
     - `private(set) var pendingLeaveConfirmation: LeaveConfirmation?`;
@@ -1898,7 +1898,7 @@ Em `SessionStoreTests.swift` (do plano de push):
         let transport = SessionStubTransport(householdReply: .networkFailure)
         let (store, clearer) = makeStore(transport: transport)
 
-        await store.householdEnded()
+        await store.householdEnded(sessionMark: store.sessionMark)
 
         XCTAssertEqual(store.state, .needsHousehold)
         XCTAssertNil(store.household)
@@ -1917,14 +1917,14 @@ Expected: falha de compilação: `type 'HouseholdViewModel' has no member 'leave
 
 `APIClient.leaveHousehold(confirmingDeletionOf:)`: com um id, `body = try Self.encoder.encode(LeaveHouseholdRequest(confirmsDeletionOfHouseholdID: householdID))`; com `nil`, `body = nil`; o resto igual. A retentativa em 401 já reenvia o mesmo corpo (`send(path:method:body:requiresAuth:)`). Comentário: "Só manda a confirmação quando a pessoa confirmou apagar a casa que estava na tela, e ela nomeia essa casa; quem decide se a casa é apagada é o servidor."
 
-`SessionStore.householdEnded()`, com o comentário: "O servidor confirmou (204) a saída ou a exclusão da casa. Diferente de `refreshHouseholdState()`, não depende da rede, que pode cair logo depois e jogar no ramo de falha sem limpar os lembretes." O corpo é o descrito em Interfaces.
+`SessionStore.householdEnded(sessionMark:)`, com o comentário: "O servidor confirmou (204) a saída ou a exclusão da casa. Diferente de `refreshHouseholdState()`, não depende da rede, que pode cair logo depois e jogar no ramo de falha sem limpar os lembretes." O corpo é o descrito em Interfaces.
 
 `HouseholdViewModel`:
 - `requestLeave()` limpa `actionErrorMessage` e grava `pendingLeaveConfirmation = Self.leaveConfirmation(for: currentGood?.household)`. O id da casa fica preso ao pedido nesse instante: o diálogo confirma a casa que estava na tela.
 - `cancelLeave()` zera `pendingLeaveConfirmation`.
 - `confirmLeave(_:)` zera `pendingLeaveConfirmation` e chama `leaveHousehold(confirmingDeletionOf:)` com o id de `.deleteHousehold(householdID:)`, ou `nil` em `.leave`.
 - `leaveHousehold(confirmingDeletionOf householdID:)`:
-  - sucesso: `await sessionStore?.householdEnded()`, no lugar de `refreshHouseholdState()`;
+  - sucesso: `await sessionStore?.householdEnded(sessionMark:)` com a marca lida antes do pedido, no lugar de `refreshHouseholdState()`;
   - `.lastAdmin`: como hoje;
   - `.householdDeletionNotConfirmed` **sem** confirmação enviada (`householdID == nil`): `await load()` e depois `pendingLeaveConfirmation = currentGood.map { .deleteHousehold(householdID: $0.household.id) }`; se não houver casa carregada, `actionErrorMessage = FMCopy.householdDeleteErrorMessage`;
   - `.householdDeletionNotConfirmed` **com** confirmação enviada: `await load()` e depois `actionErrorMessage = FMCopy.householdDeleteErrorMessage`, sem reabrir o diálogo (a casa em tela mudou, ou o corpo se perdeu; reabrir seria um ciclo);
@@ -1960,7 +1960,7 @@ Em linguagem simples: quem está sozinho na casa e toca em sair vê um aviso de 
 HouseholdViewModel escolhe o diálogo pela contagem da casa, manda LeaveHouseholdRequest com
 o id da casa em tela só na confirmação de apagar e abre o diálogo de apagar quando o
 servidor pede a uma saída comum; confirmação recusada mostra o erro sem reabrir o diálogo,
-e o 403 reconfirma a sessão. No 204, SessionStore.householdEnded() vai ao gate e limpa as
+e o 403 reconfirma a sessão. No 204, SessionStore.householdEnded(sessionMark:) vai ao gate e limpa as
 notificações sem depender da rede.
 Achado A8, decisão do Joel de 29/11/2026.
 

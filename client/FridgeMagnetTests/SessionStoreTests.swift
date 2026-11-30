@@ -191,13 +191,50 @@ final class SessionStoreTests: XCTestCase {
         let transport = SessionStubTransport(householdReply: .networkFailure)
         let (store, clearer) = makeStore(transport: transport)
 
-        await store.householdEnded()
+        await store.householdEnded(sessionMark: store.sessionMark)
 
         XCTAssertEqual(store.state, .needsHousehold)
         XCTAssertNil(store.household)
         XCTAssertEqual(clearer.clearCount, 1)
         let requests = await transport.recordedRequests
         XCTAssertTrue(requests.isEmpty, "o 204 já confirmou; nenhuma ida à rede, que pode estar fora")
+    }
+
+    func testHouseholdEndedAfterSignOutLeavesSessionAndNotificationsAlone() async {
+        KeychainTokenStore.save(TokenPair(accessToken: "access", refreshToken: "refresh-12"))
+        let transport = SessionStubTransport()
+        let (store, clearer) = makeStore(transport: transport)
+        let markAtRequest = store.sessionMark
+
+        await store.signOut()
+        XCTAssertEqual(clearer.clearCount, 1)
+        await store.householdEnded(sessionMark: markAtRequest)
+
+        XCTAssertEqual(store.state, .signedOut, "o 204 atrasado não tira do login quem já saiu da conta")
+        XCTAssertEqual(clearer.clearCount, 1, "nem refaz a limpeza de avisos")
+    }
+
+    func testHouseholdEndedFromEarlierSessionDoesNotTouchTheNewAccount() async {
+        KeychainTokenStore.save(TokenPair(accessToken: "access", refreshToken: "refresh-13"))
+        let transport = SessionStubTransport()
+        let (store, clearer) = makeStore(transport: transport)
+        await store.refreshHouseholdState()
+        XCTAssertEqual(store.state, .inHousehold)
+        let markAtRequest = store.sessionMark
+
+        // A sessão expira e outra conta entra no mesmo aparelho (a marca muda a cada fim de sessão).
+        await store.handleSessionExpired()
+        KeychainTokenStore.save(TokenPair(accessToken: "access-2", refreshToken: "refresh-14"))
+        await store.refreshHouseholdState()
+        XCTAssertEqual(store.state, .inHousehold)
+        let clearsBefore = clearer.clearCount
+        XCTAssertNotEqual(markAtRequest, store.sessionMark)
+
+        await store.householdEnded(sessionMark: markAtRequest)
+
+        XCTAssertEqual(store.state, .inHousehold)
+        XCTAssertNotNil(store.household, "a casa da conta nova não é tirada por um 204 antigo")
+        XCTAssertEqual(clearer.clearCount, clearsBefore)
     }
 
     func testSignOutWithoutKnownDeviceTokenSendsNone() async {

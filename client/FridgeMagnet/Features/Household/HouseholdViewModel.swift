@@ -99,7 +99,7 @@ final class HouseholdViewModel {
     }
 
     /// `DELETE .../membership` — auto-serviço. Sucesso (204) encerra a casa neste aparelho
-    /// (`SessionStore.householdEnded()`: vai para `.needsHousehold` e limpa os lembretes, sem
+    /// (`SessionStore.householdEnded(sessionMark:)`: vai para `.needsHousehold` e limpa os lembretes, sem
     /// depender da rede) e `RootView` reage voltando ao gate (D-02), sem navegação imperativa.
     /// `householdID` só vem preenchido quando a pessoa confirmou apagar a casa que estava na
     /// tela. `lastAdmin` mostra a mensagem inline e deixa a lista como estava. Sem confirmação,
@@ -109,9 +109,14 @@ final class HouseholdViewModel {
     /// aparelho da pessoa.
     func leaveHousehold(confirmingDeletionOf householdID: UUID? = nil) async {
         actionErrorMessage = nil
+        // Marca da sessão no instante do pedido: se a conta sair ou trocar enquanto o servidor
+        // ainda apaga a casa, o 204 atrasado não mexe no estado da sessão seguinte.
+        let sessionMark = sessionStore?.sessionMark
         do {
             try await apiClient.leaveHousehold(confirmingDeletionOf: householdID)
-            await sessionStore?.householdEnded()
+            if let sessionMark {
+                await sessionStore?.householdEnded(sessionMark: sessionMark)
+            }
         } catch APIClientError.apiError(.lastAdmin) {
             actionErrorMessage = FMCopy.householdLastAdminBlockMessage
         } catch APIClientError.apiError(.householdDeletionNotConfirmed) {

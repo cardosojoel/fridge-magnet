@@ -116,10 +116,20 @@ final class SessionStore {
         await resolveHouseholdState(fallbackHadHousehold: false)
     }
 
+    /// Marca da sessão de agora. Quem manda um pedido que, ao dar certo, muda o estado da casa
+    /// (`HouseholdViewModel.leaveHousehold`) guarda a marca antes de enviar e a devolve a
+    /// `householdEnded(sessionMark:)`: a resposta que chega depois de uma troca de sessão não
+    /// vale mais.
+    var sessionMark: Int { sessionGeneration }
+
     /// O servidor confirmou (204) a saída ou a exclusão da casa. Diferente de
     /// `refreshHouseholdState()`, não depende da rede, que pode cair logo depois e jogar no ramo
-    /// de falha sem limpar os lembretes.
-    func householdEnded() async {
+    /// de falha sem limpar os lembretes. Como `resolveHouseholdState`, descarta a resposta de
+    /// uma sessão que já acabou: a exclusão da casa apaga as fotos antes de responder e pode
+    /// demorar, e nesse meio tempo a pessoa pode ter saído da conta, ou outra pessoa pode ter
+    /// entrado no mesmo aparelho; o 204 atrasado não mexe no estado nem nos avisos da conta nova.
+    func householdEnded(sessionMark: Int) async {
+        guard sessionMark == sessionGeneration else { return }
         household = nil
         state = .needsHousehold
         await notificationClearer.clearAccountNotifications()

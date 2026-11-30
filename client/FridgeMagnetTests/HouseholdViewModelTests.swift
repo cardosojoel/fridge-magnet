@@ -24,6 +24,11 @@ private actor HouseholdStubTransport: APIClientTransport {
     /// Corpo de cada `DELETE .../membership` recebido (`nil` = sem corpo), para provar o que
     /// o cliente manda como confirmação de apagar a casa.
     private(set) var deleteMembershipBodies: [Data?] = []
+    /// Quando ligado, o `DELETE .../membership` fica parado até `releaseDelete()`: o servidor
+    /// apagando as fotos da casa antes de responder.
+    private var holdsDelete = false
+    private var heldDelete: CheckedContinuation<Void, Never>?
+    private var deleteArrivalWaiters: [CheckedContinuation<Void, Never>] = []
 
     init(household: Response, members: Response, deleteMembership: Response) {
         self.householdResponse = household
@@ -35,6 +40,22 @@ private actor HouseholdStubTransport: APIClientTransport {
         householdResponse = response
     }
 
+    func holdDeleteMembership() {
+        holdsDelete = true
+    }
+
+    /// Volta quando o `DELETE` chegou ao transporte (e está sendo segurado).
+    func waitForDeleteArrival() async {
+        guard deleteMembershipBodies.isEmpty else { return }
+        await withCheckedContinuation { deleteArrivalWaiters.append($0) }
+    }
+
+    func releaseDelete() {
+        holdsDelete = false
+        heldDelete?.resume()
+        heldDelete = nil
+    }
+
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let url = request.url!
         let path = url.path
@@ -42,6 +63,12 @@ private actor HouseholdStubTransport: APIClientTransport {
 
         if method == "DELETE", path.hasSuffix("/membership") {
             deleteMembershipBodies.append(request.httpBody)
+            let waiters = deleteArrivalWaiters
+            deleteArrivalWaiters = []
+            waiters.forEach { $0.resume() }
+            if holdsDelete {
+                await withCheckedContinuation { heldDelete = $0 }
+            }
             return try Self.encode(deleteMembershipResponse, url: url)
         }
         if method == "GET", path.hasSuffix("/members") {
@@ -118,6 +145,38 @@ final class HouseholdViewModelTests: XCTestCase {
 
         XCTAssertFalse(sut.canRemove(me))
         XCTAssertFalse(sut.canRemove(other), "não-admin nunca vê a ação de remover, nem nas linhas alheias")
+    }
+
+    func testDelayedLeaveSuccessAfterSignOutDoesNotMoveSessionOrClearAgain() async {
+        KeychainTokenStore.save(TokenPair(accessToken: "access", refreshToken: "refresh-hv-1"))
+        defer { KeychainTokenStore.delete() }
+        let me = makeMember(name: "Eu", role: .admin, isSelf: true)
+        let household = HouseholdDTO(id: UUID(), name: "Casa", memberCount: 1, myRole: .admin)
+        let transport = HouseholdStubTransport(
+            household: .household(household), members: .members([me]), deleteMembership: .noContent
+        )
+        let client = APIClient(transport: transport, baseURL: url())
+        let clearer = FakeAccountNotificationClearer()
+        let sessionStore = SessionStore(
+            apiClient: client, notificationClearer: clearer, devicePush: FakeDevicePushSession()
+        )
+        await sessionStore.refreshHouseholdState()
+        let sut = HouseholdViewModel(apiClient: client, sessionStore: sessionStore)
+        await sut.load()
+
+        await transport.holdDeleteMembership()
+        let leaving = Task { await sut.leaveHousehold(confirmingDeletionOf: household.id) }
+        await transport.waitForDeleteArrival()
+
+        // A pessoa sai da conta com o servidor ainda apagando a casa; a conta já saiu da tela.
+        await sessionStore.handleSessionExpired()
+        XCTAssertEqual(sessionStore.state, .signedOut)
+        let clearsBeforeAnswer = clearer.clearCount
+        await transport.releaseDelete()
+        await leaving.value
+
+        XCTAssertEqual(sessionStore.state, .signedOut, "o 204 atrasado não leva quem saiu da conta ao gate da casa")
+        XCTAssertEqual(clearer.clearCount, clearsBeforeAnswer)
     }
 
     // MARK: leaveHousehold() — sucesso limpa a casa em cache e deriva .needsHousehold
