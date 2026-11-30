@@ -107,7 +107,9 @@ struct AuthController: RouteCollection {
 
     /// `POST /api/v1/auth/logout` — revoga o refresh token no servidor (D-11). Sempre 204,
     /// exista o token ou não (idempotente, sem oráculo de existência). Com `apnsToken` e um
-    /// refresh token vivo, apaga a linha daquele aparelho daquele usuário (achado A1). A
+    /// refresh token vivo, apaga a linha daquele aparelho daquele usuário (achado A1). Um
+    /// refresh token que uma renovação acabou de rotacionar também vale: o logout derruba a
+    /// família dele e desliga o aparelho (`SessionService.revoke`). A
     /// revogação acontece antes e fora da transação do aparelho: uma falha ao apagar o
     /// aparelho nunca desfaz o logout. Nenhum dos dois tokens vai para o log.
     @Sendable

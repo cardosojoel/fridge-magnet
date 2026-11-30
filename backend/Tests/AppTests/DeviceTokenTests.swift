@@ -166,6 +166,24 @@ final class DeviceTokenTests: XCTestCase {
         return capturedStatus
     }
 
+    private static func postRefresh(app: Application, refreshToken: String) async throws -> (status: HTTPStatus, session: SessionResponse?) {
+        var capturedStatus: HTTPStatus = .internalServerError
+        var captured: SessionResponse?
+        try await app.testable().test(
+            .POST, "/api/v1/auth/refresh",
+            beforeRequest: { (req: inout XCTHTTPRequest) async throws in
+                try req.content.encode(RefreshRequest(refreshToken: refreshToken), as: .json)
+            },
+            afterResponse: { (res: XCTHTTPResponse) async throws in
+                capturedStatus = res.status
+                if res.status == .ok {
+                    captured = try res.content.decode(SessionResponse.self)
+                }
+            }
+        )
+        return (capturedStatus, captured)
+    }
+
     private static func fetchMembers(app: Application, bearer: String) async throws -> [MemberDTO] {
         var captured: [MemberDTO]?
         try await app.testable().test(
@@ -931,6 +949,57 @@ final class DeviceTokenTests: XCTestCase {
 
             let rows = try await Self.countDeviceTokenRows(app: app, householdID: household.id, apnsToken: token)
             XCTAssertEqual(rows, 1, "refresh token já revogado não é credencial para desligar aparelho")
+        }
+    }
+
+    /// A corrida do cliente com rede fraca: a renovação com R0 sai, a pessoa toca em "Sair da
+    /// conta" e o logout sai com o mesmo R0 e o token do aparelho. O servidor processa a
+    /// renovação primeiro (R0 → R1). O logout com R0 já rotacionado ainda é o fim daquela
+    /// sessão: desliga o aparelho e derruba R1, mesmo que o app feche antes de a resposta da
+    /// renovação chegar.
+    func testLogoutWithRotatedRefreshTokenTurnsOffDeviceAndEndsRenewedSession() async throws {
+        try await TestSupport.withApp { app in
+            let session = try await Self.loginWithApple(app: app)
+            let household = try await Self.postHousehold(app: app, bearer: session.accessToken)
+            let token = "device-token-logout-after-rotation"
+            _ = try await Self.postDevice(
+                app: app, bearer: session.accessToken,
+                body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+            )
+
+            let renewed = try await Self.postRefresh(app: app, refreshToken: session.refreshToken)
+            XCTAssertEqual(renewed.status, .ok)
+            let descendant = try XCTUnwrap(renewed.session).refreshToken
+
+            let status = try await Self.postLogout(app: app, refreshToken: session.refreshToken, apnsToken: token)
+            XCTAssertEqual(status, .noContent)
+
+            let rows = try await Self.countDeviceTokenRows(app: app, householdID: household.id, apnsToken: token)
+            XCTAssertEqual(rows, 0, "o aparelho de quem saiu para de receber os avisos da conta")
+            let afterLogout = try await Self.postRefresh(app: app, refreshToken: descendant)
+            XCTAssertEqual(afterLogout.status, .unauthorized, "o par emitido pela renovação também morreu")
+        }
+    }
+
+    func testLogoutWithRotatedRefreshTokenNeverTurnsOffAnotherUsersDevice() async throws {
+        try await TestSupport.withApp { app in
+            let session = try await Self.loginWithApple(app: app)
+            _ = try await Self.postHousehold(app: app, bearer: session.accessToken, name: "Casa X")
+            let other = try await Self.makeUserAndToken(app: app, displayName: "Outra pessoa")
+            let otherHousehold = try await Self.postHousehold(app: app, bearer: other.token, name: "Casa Y")
+            let otherToken = "device-token-someone-else-rotated"
+            _ = try await Self.postDevice(
+                app: app, bearer: other.token,
+                body: DeviceRegistrationRequest(apnsToken: otherToken, platform: .ios, environment: .sandbox)
+            )
+            let renewed = try await Self.postRefresh(app: app, refreshToken: session.refreshToken)
+            XCTAssertEqual(renewed.status, .ok)
+
+            let status = try await Self.postLogout(app: app, refreshToken: session.refreshToken, apnsToken: otherToken)
+            XCTAssertEqual(status, .noContent)
+
+            let rows = try await Self.countDeviceTokenRows(app: app, householdID: otherHousehold.id, apnsToken: otherToken)
+            XCTAssertEqual(rows, 1, "o logout de uma conta nunca desliga o aparelho de outra")
         }
     }
 

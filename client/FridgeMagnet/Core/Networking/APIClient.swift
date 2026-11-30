@@ -561,8 +561,11 @@ actor APIClient {
 
     /// O servidor emitiu um par que o aparelho não vai guardar (a sessão mudou durante a
     /// renovação): pede que ele seja revogado, para não ficar sessão viva sem dono. Melhor
-    /// esforço e sem ninguém esperar; sem o token de push, porque o aparelho não é desta
-    /// sessão.
+    /// esforço e sem ninguém esperar. Vai sem o token de push porque o desligamento do
+    /// aparelho já está com o logout que causou o descarte: ele levou o token de push com o
+    /// refresh token anterior, e o servidor trata esse token já rotacionado como o fim do
+    /// login (derruba a família, este par junto, e desliga o aparelho), mesmo se o app fechar
+    /// antes de esta revogação sair.
     private func revokeDiscardedSession(_ pair: TokenPair) {
         let body = try? Self.encoder.encode(LogoutRequest(refreshToken: pair.refreshToken))
         Task {
