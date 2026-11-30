@@ -196,7 +196,11 @@ struct HouseholdView: View {
         if household.myRole == .admin {
             NavigationLink(value: HouseholdRoute.archived) {
                 MDListItem(headline: FMCopy.householdArchivedRowLabel) {
+                    // O MDListItem junta os filhos num só elemento de acessibilidade; sem esconder
+                    // o ícone, o VoiceOver leria o nome do símbolo antes de "Arquivados" (antes,
+                    // o `Label` já não anunciava o ícone).
                     Image(systemName: "archivebox")
+                        .accessibilityHidden(true)
                 }
             }
             .plainRow()
