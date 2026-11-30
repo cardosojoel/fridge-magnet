@@ -676,4 +676,88 @@ final class RecadoReminderSchedulerTests: XCTestCase {
         XCTAssertEqual(center.clearDeliveredCount, 1, "a Central de Notificações é limpa")
         XCTAssertEqual(requester.requestCount, 0, "limpar nunca pede permissão")
     }
+
+    // MARK: - Poda pelo conjunto vivo (A10)
+
+    func testRecadoIDFromRequestIdentifierRoundTripsAndRejectsForeignIdentifiers() {
+        let id = UUID()
+
+        XCTAssertEqual(
+            RecadoReminderScheduler.recadoID(fromRequestIdentifier: RecadoReminderScheduler.requestIdentifier(for: id)), id
+        )
+        XCTAssertNil(RecadoReminderScheduler.recadoID(fromRequestIdentifier: "remedio-\(id.uuidString)-reminder"))
+        XCTAssertNil(RecadoReminderScheduler.recadoID(fromRequestIdentifier: "recado-\(id.uuidString)"))
+        XCTAssertNil(RecadoReminderScheduler.recadoID(fromRequestIdentifier: "recado-nao-e-um-id-reminder"))
+        XCTAssertNil(RecadoReminderScheduler.recadoID(fromRequestIdentifier: "recado--reminder"))
+        XCTAssertNil(RecadoReminderScheduler.recadoID(fromRequestIdentifier: ""))
+    }
+
+    func testPendingReminderRecadoIDsListsCalendarAndSnoozedRecadoRequestsOnly() async {
+        let center = FakeNotificationCenter()
+        let scheduled = UUID()
+        let snoozed = UUID()
+        center.pendingRequests = [
+            pendingCalendarRequest(
+                identifier: RecadoReminderScheduler.requestIdentifier(for: scheduled), fireDate: now.addingTimeInterval(3600)
+            ),
+            pendingSnoozedRequest(identifier: RecadoReminderScheduler.requestIdentifier(for: snoozed)),
+            pendingSnoozedRequest(identifier: "remedio-\(UUID().uuidString)-dose"),
+        ]
+        let sut = makeScheduler(center: center)
+
+        let ids = await sut.pendingReminderRecadoIDs()
+
+        XCTAssertEqual(ids, [scheduled, snoozed], "agendado e adiado entram; identificador de outro módulo nunca entra na poda")
+    }
+
+    func testPendingReminderRecadoIDsDropsRepeatedIdentifiersKeepingListOrder() async {
+        let center = FakeNotificationCenter()
+        let first = UUID()
+        let second = UUID()
+        let firstIdentifier = RecadoReminderScheduler.requestIdentifier(for: first)
+        center.pendingRequests = [
+            pendingSnoozedRequest(identifier: firstIdentifier),
+            pendingSnoozedRequest(identifier: RecadoReminderScheduler.requestIdentifier(for: second)),
+            pendingSnoozedRequest(identifier: firstIdentifier),
+        ]
+        let sut = makeScheduler(center: center)
+
+        let ids = await sut.pendingReminderRecadoIDs()
+
+        XCTAssertEqual(ids, [first, second], "sem repetição e na ordem da lista do centro")
+    }
+
+    func testPendingReminderRecadoIDsWithoutPermissionReturnsNothingAndNeverAsks() async {
+        for status in [UNAuthorizationStatus.notDetermined, .denied] {
+            let center = FakeNotificationCenter()
+            center.authorizationStatus = status
+            center.pendingRequests = [pendingSnoozedRequest(identifier: RecadoReminderScheduler.requestIdentifier(for: UUID()))]
+            let requester = FakeReminderAuthorizationRequester()
+            let sut = makeScheduler(center: center, requester: requester)
+
+            let ids = await sut.pendingReminderRecadoIDs()
+
+            XCTAssertTrue(ids.isEmpty, "sem permissão nada toca, então não há o que podar (\(status.rawValue))")
+            XCTAssertEqual(requester.requestCount, 0, "a poda nunca pede permissão")
+        }
+    }
+
+    func testCancelRemindersRemovesExactlyTheGivenRecados() {
+        let center = FakeNotificationCenter()
+        let a = UUID(), b = UUID(), c = UUID()
+        center.pendingRequests = [a, b, c].map {
+            pendingSnoozedRequest(identifier: RecadoReminderScheduler.requestIdentifier(for: $0))
+        }
+        let sut = makeScheduler(center: center)
+
+        sut.cancelReminders(recadoIDs: [a, c])
+        sut.cancelReminders(recadoIDs: [])
+
+        XCTAssertEqual(
+            center.removedIdentifiers,
+            [RecadoReminderScheduler.requestIdentifier(for: a), RecadoReminderScheduler.requestIdentifier(for: c)],
+            "remove só os dados; lista vazia não remove nada"
+        )
+        XCTAssertEqual(center.pendingRequests.map(\.identifier), [RecadoReminderScheduler.requestIdentifier(for: b)])
+    }
 }

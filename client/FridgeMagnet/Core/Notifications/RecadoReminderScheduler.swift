@@ -166,7 +166,19 @@ final class RecadoReminderScheduler {
     /// diferentes é a forma clássica de o cancelamento silenciosamente não cancelar nada
     /// (a falha nem aparece — a requisição órfã só toca no futuro).
     static func requestIdentifier(for recadoID: UUID) -> String {
-        "recado-\(recadoID.uuidString)-reminder"
+        "\(identifierPrefix)\(recadoID.uuidString)\(identifierSuffix)"
+    }
+
+    nonisolated private static let identifierPrefix = "recado-"
+    nonisolated private static let identifierSuffix = "-reminder"
+
+    /// Inverso de `requestIdentifier(for:)` — o ÚNICO ponto que lê o identificador de volta.
+    /// Qualquer coisa que não seja exatamente `recado-<uuid>-reminder` (outro módulo, versão
+    /// futura, malformado) devolve nulo e nunca entra na poda pelo conjunto vivo (A10).
+    static func recadoID(fromRequestIdentifier identifier: String) -> UUID? {
+        guard identifier.hasPrefix(identifierPrefix), identifier.hasSuffix(identifierSuffix),
+              identifier.count >= identifierPrefix.count + identifierSuffix.count else { return nil }
+        return UUID(uuidString: String(identifier.dropFirst(identifierPrefix.count).dropLast(identifierSuffix.count)))
     }
 
     /// Teto NOSSO de requisições pendentes (`<planner_assumptions>` item 4): o sistema
@@ -245,7 +257,12 @@ final class RecadoReminderScheduler {
     ///   sem varrer a lista de pendentes);
     /// - recados que **não** vieram no lote nunca são tocados: a paginação mostra só
     ///   parte do mural, e remover "tudo que não vi agora" apagaria os lembretes do
-    ///   resto da casa (T-02-93 — a regressão mais provável desta onda).
+    ///   resto da casa (T-02-93 — a regressão mais provável desta onda). A reconciliação
+    ///   do lote continua sem tocar em ausente; o único caminho que remove lembrete de
+    ///   recado ausente é a poda pelo conjunto vivo (`pendingReminderRecadoIDs` +
+    ///   `cancelReminders`, chamada por `MuralFeedViewModel.pruneOrphanReminders()` depois
+    ///   de cada carga do mural e quando o app volta para a frente), e só com a resposta
+    ///   do servidor.
     ///
     /// Teto (`maxPendingRequests`): com o número de pendentes no limite, só entra um
     /// lembrete que dispare antes do pendente mais distante — e nesse caso o mais
@@ -312,9 +329,40 @@ final class RecadoReminderScheduler {
 
     /// Remove a requisição pendente daquele recado neste aparelho — usada por arquivar
     /// (`MuralFeedViewModel.archive`), apagar (`MuralFeedView.handleDelete`) e, nos
-    /// outros aparelhos, pela reconciliação do recado que voltou sem lembrete.
+    /// outros aparelhos, pela reconciliação do recado que voltou sem lembrete e pela poda
+    /// pelo conjunto vivo (`cancelReminders(recadoIDs:)`).
     func cancelReminder(recadoID: UUID) {
         center.removePending(identifiers: [Self.requestIdentifier(for: recadoID)])
+    }
+
+    // MARK: - Poda pelo conjunto vivo do servidor (A10)
+
+    /// Ids dos recados que têm lembrete pendente neste aparelho (agendado ou adiado), na
+    /// ordem da lista do centro e sem repetição. Identificador que não é de recado fica de
+    /// fora. Sem permissão (indeterminada ou negada) devolve vazio — nada toca, então não há
+    /// o que podar — e nunca pede permissão.
+    func pendingReminderRecadoIDs() async -> [UUID] {
+        switch await center.readAuthorizationStatus() {
+        case .notDetermined, .denied:
+            return []
+        default:
+            break
+        }
+        var seen = Set<UUID>()
+        var ids: [UUID] = []
+        for request in await center.listPendingRequests() {
+            guard let id = Self.recadoID(fromRequestIdentifier: request.identifier),
+                  seen.insert(id).inserted else { continue }
+            ids.append(id)
+        }
+        return ids
+    }
+
+    /// Remove os lembretes pendentes de todos esses recados numa chamada só. Lista vazia
+    /// não chama o centro.
+    func cancelReminders(recadoIDs: [UUID]) {
+        guard !recadoIDs.isEmpty else { return }
+        center.removePending(identifiers: recadoIDs.map(Self.requestIdentifier(for:)))
     }
 
     // MARK: - Fim da conta neste aparelho
@@ -333,7 +381,7 @@ final class RecadoReminderScheduler {
 
     /// Reconhece o identificador montado por `requestIdentifier(for:)`.
     nonisolated static func isReminderIdentifier(_ identifier: String) -> Bool {
-        identifier.hasPrefix("recado-") && identifier.hasSuffix("-reminder")
+        identifier.hasPrefix(identifierPrefix) && identifier.hasSuffix(identifierSuffix)
     }
 
     // MARK: - Lembretes antigos (A15)
