@@ -47,6 +47,19 @@ final class FMProgressRolesTests: XCTestCase {
         }
     }
 
+    /// Premissa da Task 6: o botão `.outlined` não tem contêiner, então o arco de espera fica
+    /// sobre a superfície da raiz. Ali o `primary` do estilo da raiz contrasta em todo esquema, e o
+    /// `onPrimary` (o papel dos botões de cor cheia de hoje) não contrasta em nenhum: esquecer o
+    /// papel antigo nos botões contornados apaga o círculo.
+    func testOutlinedButtonWaitUsesRootPrimaryNotOnPrimary() {
+        XCTAssertNil(MDButtonVariant.outlined.colors.container)
+        assertContrast(MDCircularProgressMetrics.indicator, on: .surface, "padrão da raiz sobre a superfície")
+        let onPrimaryContrasts = allSchemes.filter {
+            MDContrast.ratio($0[.onPrimary], $0[.surface]) >= MDContrast.controlOutlineMinimum
+        }
+        XCTAssertTrue(onPrimaryContrasts.isEmpty, "onPrimary sobre a superfície não pode ser o arco do contornado")
+    }
+
     /// Prova da regressão: o padrão da raiz (`primary`) não contrasta com o disco inverso
     /// em algum esquema, que é o motivo de cada lugar escolher o seu papel.
     func testRootDefaultRoleWouldNotContrastWithPhotoDisc() {
