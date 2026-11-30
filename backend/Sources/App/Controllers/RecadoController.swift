@@ -211,8 +211,6 @@ struct RecadoController: RouteCollection {
             recipients: mentionedUserIDs,
             authorID: userID,
             authorName: user.displayName ?? "Alguém",
-            text: normalizedText,
-            hasPhotos: false,
             isComment: false
         )
 
@@ -454,8 +452,6 @@ struct RecadoController: RouteCollection {
             recipients: addedUserIDs,
             authorID: recado.$author.id,
             authorName: user.displayName ?? "Alguém",
-            text: normalizedText,
-            hasPhotos: false,
             isComment: false
         )
 
@@ -734,8 +730,6 @@ struct RecadoController: RouteCollection {
             recipients: mentionedUserIDs,
             authorID: userID,
             authorName: user.displayName ?? "Alguém",
-            text: trimmedText,
-            hasPhotos: false,
             isComment: true
         )
 
@@ -1234,17 +1228,14 @@ struct RecadoController: RouteCollection {
         recipients: [UUID],
         authorID: UUID,
         authorName: String,
-        text: String?,
-        hasPhotos: Bool,
         isComment: Bool
     ) async throws {
         let notifiableRecipients = recipients.filter { $0 != authorID }
         guard !notifiableRecipients.isEmpty else { return }
 
-        let preview = MuralPushCopy.preview(fromText: text, hasPhotos: hasPhotos)
         let body = isComment
-            ? MuralPushCopy.commentMentionBody(author: authorName, preview: preview)
-            : MuralPushCopy.recadoMentionBody(author: authorName, preview: preview)
+            ? MuralPushCopy.commentMentionBody(author: authorName)
+            : MuralPushCopy.recadoMentionBody(author: authorName)
 
         // Ainda dentro da transação escopada da request — a RLS de device_tokens está ativa
         // e vê os tokens da casa.
