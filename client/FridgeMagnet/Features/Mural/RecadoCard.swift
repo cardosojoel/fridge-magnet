@@ -19,8 +19,8 @@ extension RecadoDTO: Identifiable {}
 /// `02-UI-SPEC.md` § Native Materials, não preferência: selo de fixado (quando fixado, D-14),
 /// nome do autor + horário relativo, carrossel de fotos (quando há foto), texto com truncagem
 /// em ~5 linhas e "ver mais" inline, chips de menção (quando há menção), barra de reação de
-/// conjunto fechado (D-07/D-07b), e prévia dos 2 últimos comentários com link para o detalhe
-/// a partir de 3. O menu de overflow `ellipsis` é mostrado quando há algum item para exibir:
+/// conjunto fechado (D-07/D-07b), botão Comentar (sempre, A14), e prévia dos 2 últimos
+/// comentários com link para o detalhe a partir de 3. O menu de overflow `ellipsis` é mostrado quando há algum item para exibir:
 /// o recado é meu (Editar/Apagar, D-03) **ou** algum sinal de permissão calculado no servidor
 /// (`canPin`/`canArchive`, D-14/D-15) está verdadeiro — o cliente nunca decide isso comparando
 /// papel/nome/posição. Os diálogos de confirmação de apagar e de arquivar moram aqui (não no
@@ -52,8 +52,8 @@ struct RecadoCard: View {
     /// erro de ação de menu (fixar/desafixar/arquivar) — um nome que dissesse "reação"
     /// mentiria.
     var inlineErrorMessage: String? = nil
-    /// Abre `RecadoDetailView` deste recado — único caminho de navegação pra comentários além
-    /// da prévia de 2 (02-UI-SPEC.md § Copywriting Contract, "Feed card — comment-count link").
+    /// Abre `RecadoDetailView` deste recado — aberto pelo botão Comentar, sempre visível (A14),
+    /// e pela prévia de comentários.
     var onOpenDetail: () -> Void
 
     @State private var isTextExpanded = false
@@ -97,7 +97,8 @@ struct RecadoCard: View {
                 reactionSection
                     .padding(.top, MDSpacing.s16)
 
-                if recado.commentCount > 0 {
+                commentButton
+                if Self.commentAffordances(commentCount: recado.commentCount).showsPreview {
                     commentSummarySection
                         .padding(.top, MDSpacing.s8)
                 }
@@ -196,10 +197,39 @@ struct RecadoCard: View {
         }
     }
 
+    /// O que o cartão mostra sobre comentários e depende da contagem (A14), como regra pura e
+    /// testável. O botão "Comentar" não entra aqui: é desenhado sempre, porque é o único
+    /// caminho para o primeiro comentário, e a prévia só existe quando já há comentário.
+    struct CommentAffordances: Equatable {
+        /// Prévia dos dois comentários mais recentes; o toque nela também abre o detalhe.
+        let showsPreview: Bool
+        /// Link "Ver todos os N comentários", a partir de 3.
+        let showsCountLink: Bool
+    }
+
+    static func commentAffordances(commentCount: Int) -> CommentAffordances {
+        CommentAffordances(showsPreview: commentCount > 0, showsCountLink: commentCount >= 3)
+    }
+
+    /// Botão de texto sempre visível (A14), entre a barra de reações e a prévia: abre o
+    /// detalhe, onde se lê e se escreve comentário. Estilo explícito porque o cartão é linha
+    /// de `List` — com o estilo automático, um toque em qualquer ponto da linha dispararia a
+    /// ação. O texto visível é o rótulo do leitor de tela; o ícone fica oculto para ele.
+    private var commentButton: some View {
+        Button {
+            onOpenDetail()
+        } label: {
+            MDButtonLabel(title: FMCopy.muralRecadoCommentAction, systemImage: "bubble.right")
+        }
+        .buttonStyle(.md(.text))
+        .mdTouchTarget()
+        .accessibilityHint(FMCopy.muralRecadoCommentAccessibilityHint)
+    }
+
     /// De 1 a 2 comentários: só a prévia. A partir de 3: prévia dos 2 mais recentes + o link
-    /// de contagem. Tocar em qualquer área do resumo (ou no ícone `bubble.right`) abre o
-    /// detalhe — chamado só quando `recado.commentCount > 0` (ver `body`), então esta view
-    /// nunca precisa lidar com o caso de zero comentários.
+    /// de contagem — as duas condições vêm de `commentAffordances(commentCount:)`. Tocar em
+    /// qualquer área do resumo abre o detalhe. Só é desenhada quando há comentário (ver
+    /// `body`); com zero, o caminho é o botão "Comentar".
     private var commentSummarySection: some View {
         Button {
             onOpenDetail()
@@ -209,7 +239,7 @@ struct RecadoCard: View {
                     FMCommentRow(comment: comment)
                 }
 
-                if recado.commentCount >= 3 {
+                if Self.commentAffordances(commentCount: recado.commentCount).showsCountLink {
                     HStack(spacing: MDSpacing.s4) {
                         Image(systemName: "bubble.right")
                         Text(FMCopy.muralFeedCommentCountLink(recado.commentCount))

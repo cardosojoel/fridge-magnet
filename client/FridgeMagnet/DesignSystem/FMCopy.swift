@@ -287,6 +287,11 @@ enum FMCopy {
 
     /// String com interpolação (linha "Feed card — comment-count link").
     static func muralFeedCommentCountLink(_ count: Int) -> String { "Ver todos os \(count) comentários" }
+    /// Botão sempre visível no cartão do recado que abre o detalhe, onde se lê e se escreve
+    /// comentário (A14) — sem ele, recado sem comentário não tinha como receber o primeiro.
+    static let muralRecadoCommentAction = "Comentar"
+    /// Dica falada pelo leitor de tela no botão acima.
+    static let muralRecadoCommentAccessibilityHint = "Abre o recado para ler e escrever comentários."
 
     // Fixar/arquivar (Adendo 2 do 02-UI-SPEC.md, D-14/D-15, plano 02-12) — mesma seção de
     // mural, mesma disciplina: toda string vem da tabela "Copywriting Contract — Addendum 2".
