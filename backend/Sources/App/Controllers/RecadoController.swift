@@ -165,7 +165,9 @@ struct RecadoController: RouteCollection {
         // id fora da casa recusa a request inteira, nada é persistido (T-02-09).
         let mentionedUserIDs: [UUID]
         do {
-            mentionedUserIDs = try await Self.resolveHouseholdMemberUserIDs(body.mentionedUserIDs, on: req.scopedDB)
+            mentionedUserIDs = try await Self.resolveHouseholdMemberUserIDs(
+                body.mentionedUserIDs, householdID: context.householdID, on: req.scopedDB
+            )
         } catch is MentionValidationError {
             return try Self.errorResponse(
                 code: .notHouseholdMember,
@@ -387,33 +389,39 @@ struct RecadoController: RouteCollection {
             )
         }
 
-        let requestedMentionIDs: [UUID]
-        do {
-            requestedMentionIDs = try await Self.resolveHouseholdMemberUserIDs(body.mentionedUserIDs, on: req.scopedDB)
-        } catch is MentionValidationError {
-            return try Self.errorResponse(
-                code: .notHouseholdMember,
-                message: "Um ou mais pessoas marcadas não pertencem a esta casa.",
-                status: .unprocessableEntity
-            )
-        }
-
-        // Substitui o conjunto de menções: as retiradas somem, as acrescentadas entram, as
-        // que permanecem mantêm o created_at original (nunca apagadas+recriadas). Só o
-        // conjunto ACRESCENTADO nesta edição dispara push (Task 2) — evita re-notificar quem
-        // já estava marcado a cada novo PATCH.
+        // Menções com semântica de PRESENÇA (A11): `nil` — chave ausente ou nula — não toca
+        // nenhuma linha; uma lista é o conjunto novo inteiro. Só os ids ACRESCENTADOS passam
+        // pela validação de pertença: uma marcação que já existia continua válida mesmo que a
+        // pessoa tenha saído da casa depois (revalidar tudo daria 422 ao corrigir a digitação
+        // de um recado antigo). Validação ANTES de qualquer gravação, como antes.
         let existingMentions = try await RecadoMention.query(on: req.scopedDB)
             .filter(\.$recado.$id == recadoID)
             .all()
         let existingMentionedUserIDs = Set(existingMentions.map(\.$mentionedUser.id))
-        let requestedSet = Set(requestedMentionIDs)
+        var removedMentions: [RecadoMention] = []
+        var addedUserIDs: [UUID] = []
+        if let requestedMentionIDs = body.mentionedUserIDs {
+            let candidates = requestedMentionIDs.filter { !existingMentionedUserIDs.contains($0) }
+            do {
+                addedUserIDs = try await Self.resolveHouseholdMemberUserIDs(
+                    candidates, householdID: context.householdID, on: req.scopedDB
+                )
+            } catch is MentionValidationError {
+                return try Self.errorResponse(
+                    code: .notHouseholdMember,
+                    message: "Um ou mais pessoas marcadas não pertencem a esta casa.",
+                    status: .unprocessableEntity
+                )
+            }
+            let requestedSet = Set(requestedMentionIDs)
+            removedMentions = existingMentions.filter { !requestedSet.contains($0.$mentionedUser.id) }
+        }
 
-        let removedMentions = existingMentions.filter { !requestedSet.contains($0.$mentionedUser.id) }
+        // As retiradas somem, as acrescentadas entram, as que permanecem mantêm o created_at
+        // original. Só o conjunto ACRESCENTADO dispara push.
         for mention in removedMentions {
             try await mention.delete(on: req.scopedDB)
         }
-
-        let addedUserIDs = requestedMentionIDs.filter { !existingMentionedUserIDs.contains($0) }
         for mentionedUserID in addedUserIDs {
             let mention = RecadoMention(
                 householdID: recado.$household.id,
@@ -424,7 +432,7 @@ struct RecadoController: RouteCollection {
         }
 
         recado.text = normalizedText
-        // Substituição, mesma semântica das menções (D-12): editar sem enviar localização
+        // Substituição (D-12; a única que restou, as menções agora são presença): editar sem enviar localização
         // limpa as três colunas — resultado nulo aqui grava `nil` nas três, de propósito,
         // nunca uma omissão.
         recado.locationText = normalizedLocation?.text
@@ -693,7 +701,9 @@ struct RecadoController: RouteCollection {
         // create(recado): um id fora da casa recusa o comentário inteiro, nada é persistido.
         let mentionedUserIDs: [UUID]
         do {
-            mentionedUserIDs = try await Self.resolveHouseholdMemberUserIDs(body.mentionedUserIDs, on: req.scopedDB)
+            mentionedUserIDs = try await Self.resolveHouseholdMemberUserIDs(
+                body.mentionedUserIDs, householdID: context.householdID, on: req.scopedDB
+            )
         } catch is MentionValidationError {
             return try Self.errorResponse(
                 code: .notHouseholdMember,
@@ -1194,8 +1204,13 @@ struct RecadoController: RouteCollection {
     /// "invisível" em "recusado" em vez de "silenciosamente ignorado" (T-02-09). Lança
     /// `MentionValidationError` sem revelar qual id falhou nem se o usuário existe em outra
     /// casa — isso seria um oráculo de existência de conta.
+    ///
+    /// Filtro explícito de casa além da RLS — a policy de `household_members` também mostra
+    /// as linhas do próprio requisitante em qualquer casa, e a validação de menção não pode
+    /// depender disso (A11, lista do A17).
     private static func resolveHouseholdMemberUserIDs(
         _ requested: [UUID],
+        householdID: UUID,
         on database: any Database
     ) async throws -> [UUID] {
         var seen = Set<UUID>()
@@ -1208,6 +1223,7 @@ struct RecadoController: RouteCollection {
         }
 
         let foundUserIDs = try await HouseholdMember.query(on: database)
+            .filter(\.$household.$id == householdID)
             .filter(\.$user.$id ~~ deduplicated)
             .all()
             .map(\.$user.id)
