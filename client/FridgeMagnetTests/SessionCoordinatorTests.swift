@@ -438,3 +438,174 @@ final class KeychainSessionNumberTests: XCTestCase {
         assertChanged("sessão apagada")
     }
 }
+
+/// A3 de ponta a ponta: a sessão encerrada em qualquer tela leva o app ao login, uma vez.
+@MainActor
+final class SessionStoreSharedSessionTests: XCTestCase {
+    override func setUp() {
+        super.setUp()
+        KeychainTokenStore.delete()
+    }
+
+    override func tearDown() {
+        KeychainTokenStore.delete()
+        super.tearDown()
+    }
+
+    private func url() -> URL { URL(string: "http://test.local")! }
+
+    /// Toda sessão de teste recebe os falsos de limpeza e de push do aparelho: nenhum teste
+    /// toca o centro de notificações nem o registro de avisos de verdade.
+    private func makeStore(
+        transport: RotatingRefreshTransport,
+        session: SessionCoordinator
+    ) -> (SessionStore, FakeAccountNotificationClearer, FakeDevicePushSession) {
+        let clearer = FakeAccountNotificationClearer()
+        let device = FakeDevicePushSession()
+        let client = APIClient(transport: transport, baseURL: url(), session: session)
+        let store = SessionStore(apiClient: client, notificationClearer: clearer, devicePush: device)
+        return (store, clearer, device)
+    }
+
+    func testSessionStoreThatNeverHydratesDoesNotTakeOverTheSessionHandler() async {
+        KeychainTokenStore.save(TokenPair(accessToken: "access-0", refreshToken: "refresh-0"))
+        let transport = RotatingRefreshTransport(validRefreshToken: "refresh-0")
+        let session = SessionCoordinator()
+        let (kept, keptClearer, keptDevice) = makeStore(transport: transport, session: session)
+        await kept.hydrate()
+        XCTAssertEqual(kept.state, .inHousehold)
+
+        // Como o SwiftUI ao reconstruir a raiz: nasce outra instância, que nunca hidrata.
+        let (discarded, discardedClearer, discardedDevice) = makeStore(transport: transport, session: session)
+        await transport.endSession()
+        let screen = APIClient(transport: transport, baseURL: url(), session: session)
+        _ = try? await screen.currentHousehold()
+
+        XCTAssertEqual(kept.state, .signedOut, "a instância que o app usa recebe o fim da sessão")
+        XCTAssertEqual(keptClearer.clearCount, 1)
+        XCTAssertEqual(keptDevice.signOutCount, 1)
+        XCTAssertEqual(discarded.state, .loading, "a instância descartada não rouba o aviso")
+        XCTAssertEqual(discardedClearer.clearCount, 0)
+        XCTAssertEqual(discardedDevice.signOutCount, 0)
+    }
+
+    func testSessionEndedOnAnotherScreenTakesTheAppToLogin() async {
+        KeychainTokenStore.save(TokenPair(accessToken: "access-0", refreshToken: "refresh-0"))
+        let transport = RotatingRefreshTransport(validRefreshToken: "refresh-0")
+        let session = SessionCoordinator()
+        let (store, clearer, device) = makeStore(transport: transport, session: session)
+        await store.hydrate()
+        XCTAssertEqual(store.state, .inHousehold)
+
+        await transport.endSession()
+        let screen = APIClient(transport: transport, baseURL: url(), session: session)
+        do {
+            _ = try await screen.currentHousehold()
+            XCTFail("esperava sessionExpired")
+        } catch {
+            XCTAssertEqual(error as? APIClientError, .sessionExpired)
+        }
+
+        XCTAssertEqual(store.state, .signedOut, "a sessão encerrada numa tela leva o app ao login")
+        XCTAssertEqual(clearer.clearCount, 1)
+        XCTAssertEqual(device.signOutCount, 1, "o aparelho sai do sistema de avisos uma vez")
+    }
+
+    /// `JoinByCodeView` e `OnboardingView` chamam `hydrate()` de novo na mesma instância: o
+    /// registro do aviso substitui o anterior, e o fim da sessão continua chegando uma vez só.
+    func testHydratingTwiceStillEndsTheSessionOnce() async {
+        KeychainTokenStore.save(TokenPair(accessToken: "access-0", refreshToken: "refresh-0"))
+        let transport = RotatingRefreshTransport(validRefreshToken: "refresh-0")
+        let session = SessionCoordinator()
+        let (store, clearer, device) = makeStore(transport: transport, session: session)
+        await store.hydrate()
+        await store.hydrate()
+        XCTAssertEqual(store.state, .inHousehold)
+
+        await transport.endSession()
+        let screen = APIClient(transport: transport, baseURL: url(), session: session)
+        _ = try? await screen.currentHousehold()
+
+        XCTAssertEqual(store.state, .signedOut)
+        XCTAssertEqual(clearer.clearCount, 1, "hidratar duas vezes não registra dois avisos")
+        XCTAssertEqual(device.signOutCount, 1)
+    }
+
+    func testHydrateWithEndedSessionSignsOutAndClearsOnce() async {
+        KeychainTokenStore.save(TokenPair(accessToken: "stale-access", refreshToken: "refresh-ja-trocado"))
+        let transport = RotatingRefreshTransport(validRefreshToken: "refresh-0")
+        let (store, clearer, device) = makeStore(transport: transport, session: SessionCoordinator())
+
+        await store.hydrate()
+
+        XCTAssertEqual(store.state, .signedOut)
+        XCTAssertEqual(clearer.clearCount, 1, "o aviso e o tratamento do erro não limpam duas vezes")
+        XCTAssertEqual(device.signOutCount, 1, "o aviso e o tratamento do erro não desregistram duas vezes")
+        XCTAssertNil(KeychainTokenStore.read())
+    }
+
+    func testSessionEndingWithoutRegisteredHandlerStillGoesToLogin() async {
+        KeychainTokenStore.save(TokenPair(accessToken: "stale-access", refreshToken: "refresh-ja-trocado"))
+        let transport = RotatingRefreshTransport(validRefreshToken: "refresh-0")
+        let (store, clearer, device) = makeStore(transport: transport, session: SessionCoordinator())
+
+        // Sem `hydrate()`: ninguém registrou o aviso neste coordenador.
+        await store.refreshHouseholdState()
+
+        XCTAssertEqual(store.state, .signedOut, "sessão encerrada nunca deixa o app parado")
+        XCTAssertEqual(clearer.clearCount, 1)
+        XCTAssertEqual(device.signOutCount, 1)
+    }
+
+    /// Sessão já apagada (por exemplo, pela saída da conta) com uma tela ainda pedindo dados:
+    /// o app vai para o login sem chamar o servidor.
+    func testSessionAlreadyGoneOnAnotherScreenTakesTheAppToLoginWithoutCallingServer() async {
+        KeychainTokenStore.save(TokenPair(accessToken: "access-0", refreshToken: "refresh-0"))
+        let transport = RotatingRefreshTransport(validRefreshToken: "refresh-0")
+        let session = SessionCoordinator()
+        let (store, clearer, device) = makeStore(transport: transport, session: session)
+        await store.hydrate()
+        XCTAssertEqual(store.state, .inHousehold)
+
+        KeychainTokenStore.delete()
+        let screen = APIClient(transport: transport, baseURL: url(), session: session)
+        do {
+            _ = try await screen.currentHousehold()
+            XCTFail("esperava sessionExpired")
+        } catch {
+            XCTAssertEqual(error as? APIClientError, .sessionExpired)
+        }
+
+        XCTAssertEqual(store.state, .signedOut)
+        XCTAssertEqual(clearer.clearCount, 1)
+        XCTAssertEqual(device.signOutCount, 1)
+        let refreshCount = await transport.refreshCallCount
+        XCTAssertEqual(refreshCount, 0, "sem sessão guardada não há o que renovar")
+    }
+
+    /// Keychain ilegível agora não é sessão encerrada: o app continua onde está, sem limpar
+    /// lembretes nem desregistrar o aparelho.
+    func testUnreadableKeychainKeepsTheAppSignedIn() async {
+        KeychainTokenStore.save(TokenPair(accessToken: "access-0", refreshToken: "refresh-0"))
+        let transport = RotatingRefreshTransport(validRefreshToken: "refresh-0")
+        let keychain = LockableKeychain()
+        let (store, clearer, device) = makeStore(
+            transport: transport,
+            session: SessionCoordinator(loadSession: { keychain.load() })
+        )
+        await store.hydrate()
+        XCTAssertEqual(store.state, .inHousehold)
+
+        // Daqui em diante o servidor recusa o token de acesso e o Keychain não pode ser lido.
+        keychain.lock()
+        await transport.endSession()
+        await store.refreshHouseholdState()
+
+        XCTAssertEqual(store.state, .inHousehold, "nada prova que a sessão ou a casa mudou")
+        XCTAssertEqual(clearer.clearCount, 0)
+        XCTAssertEqual(device.signOutCount, 0)
+        let refreshCount = await transport.refreshCallCount
+        XCTAssertEqual(refreshCount, 0)
+        XCTAssertNotNil(KeychainTokenStore.read(), "a sessão guardada fica intacta")
+    }
+}

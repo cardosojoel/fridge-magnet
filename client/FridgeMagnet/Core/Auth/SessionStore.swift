@@ -31,23 +31,23 @@ final class SessionStore {
         self.apiClient = apiClient
         self.notificationClearer = notificationClearer ?? RecadoReminderScheduler()
         self.devicePush = devicePush
-        let client = apiClient
-        // O closure registrado em `APIClient` (um `actor`) vive tanto quanto ele — precisa
-        // capturar `self` fraco para não criar um ciclo de retenção com `SessionStore`, que
-        // por sua vez guarda `apiClient` forte.
-        Task {
-            await client.setSessionExpiredHandler { [weak self] in
-                await self?.handleSessionExpired()
-            }
-        }
     }
 
-    /// Chamado uma vez, no `.task` de `RootView`. Sem sessão salva → `.signedOut` direto,
-    /// sem tocar a rede. Com sessão salva, reconfirma casa/papel no servidor — se o access
-    /// token estiver vencido, `APIClient` renova sozinho (D-09); se a renovação falhar,
-    /// `handleSessionExpired()` já foi chamado por dentro dessa chamada, e o `guard` abaixo
-    /// não sobrescreve o `.signedOut` que ela já deixou.
+    /// Chamado no `.task` de `RootView` (e de novo pelas telas de entrada na casa, que pedem
+    /// para reconfirmar o estado). Antes de tudo, esta instância passa a receber o aviso de
+    /// sessão encerrada de TODAS as telas (o aviso mora no coordenador de sessão, dividido por
+    /// todo `APIClient()` do app); registrar de novo só substitui o registro anterior. O
+    /// registro fica aqui, e não no `init`, de propósito: o SwiftUI pode criar e descartar um
+    /// `SessionStore` a cada reconstrução de `RootView`, e só a instância que o `@State` guarda
+    /// chega a hidratar. `self` fraco: o coordenador vive o app inteiro.
+    ///
+    /// Sem sessão salva → `.signedOut` direto, sem tocar a rede. Com sessão salva, reconfirma
+    /// casa/papel no servidor — se o token de acesso estiver vencido, a renovação acontece
+    /// sozinha (D-09); se ela falhar, o aviso já levou a `.signedOut` antes do erro subir.
     func hydrate() async {
+        await apiClient.setSessionExpiredHandler { [weak self] in
+            await self?.handleSessionExpired()
+        }
         guard KeychainTokenStore.read() != nil else {
             state = .signedOut
             return
@@ -154,12 +154,22 @@ final class SessionStore {
                 await notificationClearer.clearAccountNotifications()
             }
         } catch APIClientError.sessionExpired {
-            // Nada a fazer aqui, em nenhum dos casos. Ou a sessão guardada acabou e
-            // `APIClient` já chamou `handleSessionExpired()` antes deste erro subir, ou a
-            // sessão mudou durante a renovação (a pessoa saiu, ou saiu e entrou com outra
-            // conta) e o erro é só desta chamada antiga: o aviso não veio de propósito, e
-            // agir aqui derrubaria a sessão nova. Quem mudar este ramo para encerrar a sessão
-            // por conta própria precisa antes de `guard generation == sessionGeneration`.
+            // A sessão mudou desde que esta chamada saiu (a pessoa saiu, ou saiu e entrou com
+            // outra conta): o erro é só desta chamada antiga, o aviso não veio de propósito, e
+            // agir aqui derrubaria a sessão nova.
+            guard generation == sessionGeneration else { return }
+            // Normalmente o aviso do coordenador já levou a `.signedOut` antes deste erro
+            // subir. Se não levou (nenhum `SessionStore` hidratado registrou o aviso), leva
+            // agora — sem repetir a limpeza e o desregistro do aparelho quando o aviso já fez
+            // o trabalho.
+            if state != .signedOut {
+                await handleSessionExpired()
+            }
+        } catch APIClientError.sessionUnavailable {
+            // O Keychain não pôde ser lido agora (aparelho ainda não desbloqueado desde que
+            // ligou): a sessão continua guardada e nada prova que a casa mudou. O estado fica
+            // como está; a próxima tentativa lê de novo. Não cai no ramo de falha de rede
+            // abaixo, que levaria ao gate de casa.
             return
         } catch {
             // Falha de rede transitória ao reconfirmar (não é sessão encerrada): cai para o

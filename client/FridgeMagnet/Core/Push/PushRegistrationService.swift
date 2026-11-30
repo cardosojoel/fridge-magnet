@@ -157,8 +157,10 @@ final class PushRegistrationService {
         self.sleeper = sleeper
         self.remoteRegistrar = remoteRegistrar
 
-        // Mesmo padrão já estabelecido por `SessionStore.init` para `setSessionExpiredHandler`
-        // — o `actor` só aceita a gravação do handler de dentro de um contexto assíncrono.
+        // O registro fica no `init` porque esta classe tem uma instância só no app, a do
+        // `AppDelegate` (o `SessionStore`, que o SwiftUI pode recriar, registra o aviso dele
+        // em `hydrate()`). O aviso mora no coordenador de sessão, um `actor`: a gravação só
+        // acontece de dentro de um contexto assíncrono.
         let client = apiClient
         Task { [weak self] in
             await client.setSessionEstablishedHandler { [weak self] in
