@@ -112,6 +112,7 @@ func configure(_ app: Application) async throws {
     app.migrations.add(AddPhotoCapturedAtAndRecadoLocation(), to: .owner)
     app.migrations.add(AddRecadoEventReminder(), to: .owner)
     app.migrations.add(AddDeviceTokenClaim(), to: .owner)
+    app.migrations.add(AddOneHouseholdPerUser(), to: .owner)
     try await app.autoMigrate().get()
 
     // MARK: Assinatura JWT — ES256, chave carregada do ambiente.

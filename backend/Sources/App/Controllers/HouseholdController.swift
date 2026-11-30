@@ -73,9 +73,7 @@ struct HouseholdController: RouteCollection {
             // linha do usuário para o 409 abaixo — ver comentário em CreateHouseholdSchema.
             try await HouseholdContextMiddleware.applyCurrentUserContext(userID: userID, on: transactionDB)
 
-            let existingMembership = try await HouseholdMember.query(on: transactionDB)
-                .filter(\.$user.$id == userID)
-                .first()
+            let existingMembership = try await HouseholdContextMiddleware.membership(of: userID, on: transactionDB)
             guard existingMembership == nil else {
                 return try Self.errorResponse(
                     code: .alreadyMember,

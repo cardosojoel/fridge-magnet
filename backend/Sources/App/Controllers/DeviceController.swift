@@ -36,7 +36,8 @@ struct DeviceController: RouteCollection {
 
         // Usuário e casa vêm do JWT verificado e de `household_members` — nunca do corpo
         // (`DeviceRegistrationRequest` nem carrega esses campos, IDENT-06). A resolução de casa
-        // é a mesma de `HouseholdContextMiddleware.respond`: se uma muda, a outra muda junto.
+        // é a de `HouseholdContextMiddleware.membership(of:on:)`, o mesmo helper do middleware,
+        // que falha fechado se a pessoa tiver mais de uma filiação.
         // `claim_device_token` (migração `AddDeviceTokenClaim`) faz o upsert pelo token, ou
         // apaga a linha quando não há casa. Nenhum log aqui leva o token.
         let outcome = try await req.db.transaction { transactionDB -> String in
@@ -44,10 +45,7 @@ struct DeviceController: RouteCollection {
                 fatalError("DeviceController.register exige um SQLDatabase (FluentSQL escape hatch)")
             }
             try await HouseholdContextMiddleware.applyCurrentUserContext(userID: userID, on: transactionDB)
-            if let membership = try await HouseholdMember.query(on: transactionDB)
-                .filter(\.$user.$id == userID)
-                .first()
-            {
+            if let membership = try await HouseholdContextMiddleware.membership(of: userID, on: transactionDB) {
                 try await HouseholdContextMiddleware.applyCurrentHouseholdContext(
                     householdID: membership.$household.id,
                     on: transactionDB
