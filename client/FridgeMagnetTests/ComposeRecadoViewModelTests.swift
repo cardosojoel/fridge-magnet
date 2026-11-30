@@ -274,7 +274,7 @@ final class ComposeRecadoViewModelTests: XCTestCase {
         XCTAssertFalse(sut.canSubmit, "canSubmit falso (formulário desabilitado) durante o envio")
 
         await gated.release()
-        await submitTask.value
+        _ = await submitTask.value
         XCTAssertFalse(sut.isSubmitting)
     }
 
@@ -350,8 +350,8 @@ final class ComposeRecadoViewModelTests: XCTestCase {
         }
         await Task.yield()
         await gated.release()
-        await task1.value
-        await task2.value
+        _ = await task1.value
+        _ = await task2.value
 
         let callCount = await gated.callCount
         XCTAssertEqual(callCount, 1, "submit() concorrente dispara exatamente uma chamada de rede")
@@ -1017,12 +1017,23 @@ final class ComposeRecadoViewModelTests: XCTestCase {
         // Evento daqui a 1 min com antecedência de 1 dia: o disparo calculado já passou.
         sut.setReminder(eventAt: Date().addingTimeInterval(60), remindOffsetSeconds: 86_400)
 
+        sut.addPhotos([makeInput()])
+        let mentionID = UUID()
+        sut.setMentions([MentionDTO(userID: mentionID, displayName: "Ana")])
+
         var completed = false
-        await sut.submit { _ in completed = true }
+        var closeCount = 0
+        let outcome = await sut.submit(onSuccess: { _ in completed = true }, closeCompose: { closeCount += 1 })
 
         let callCount = await recorder.callCount
+        XCTAssertEqual(outcome, .blockedByReminder)
         XCTAssertEqual(callCount, 0, "nenhuma chamada de rede acontece")
-        XCTAssertFalse(completed, "a tela continua aberta — o sucesso nunca dispara")
+        XCTAssertEqual(closeCount, 0, "a tela continua aberta — antes ela fechava sozinha e jogava o recado fora (A12)")
+        XCTAssertFalse(completed, "o sucesso nunca dispara")
+        XCTAssertEqual(sut.text, "Consulta", "o texto nunca se perde")
+        XCTAssertEqual(sut.stagedPhotos.count, 1, "a foto anexada continua na tela")
+        XCTAssertEqual(sut.stagedPhotos.first?.uploadState, .pending, "e nada foi enviado")
+        XCTAssertEqual(sut.selectedMentions.map(\.userID), [mentionID], "a marcação continua")
         XCTAssertEqual(sut.reminderInvalidHint, FMCopy.muralComposeReminderInvalidHint, "a dica inline aparece")
         XCTAssertNil(sut.errorMessage, "a dica é orientação sob a linha de lembrete, não o erro genérico do rodapé")
     }
@@ -1160,6 +1171,64 @@ final class ComposeRecadoViewModelTests: XCTestCase {
         )
         await authorizedSut.refreshNotificationAuthorizationState()
         XCTAssertFalse(authorizedSut.isNotificationsDenied)
+    }
+
+    // MARK: Fechamento da tela (A12)
+
+    func testPublishWithoutPhotosClosesComposeExactlyOnce() async {
+        let created = makeRecado(text: "Fecha")
+        let transport = ComposeStubTransport(outcome: .success(created, status: 201))
+        let sut = ComposeRecadoViewModel(mode: .new, apiClient: APIClient(transport: transport, baseURL: url()))
+        sut.text = "Fecha"
+        var closeCount = 0
+        var completed: [UUID] = []
+
+        let outcome = await sut.submit(onSuccess: { completed.append($0.id) }, closeCompose: { closeCount += 1 })
+
+        XCTAssertEqual(outcome, .published)
+        XCTAssertEqual(closeCount, 1, "publicado e sem foto pendente: a tela fecha uma vez")
+        XCTAssertEqual(completed, [created.id])
+    }
+
+    func testPublishFailureNeverClosesCompose() async {
+        var closeCount = 0
+        let failing = ComposeStubTransport(outcome: .failure(status: 500))
+        let newSut = ComposeRecadoViewModel(mode: .new, apiClient: APIClient(transport: failing, baseURL: url()))
+        newSut.text = "Não pode sumir"
+        let newOutcome = await newSut.submit(onSuccess: { _ in }, closeCompose: { closeCount += 1 })
+
+        let notAuthor = ComposeStubTransport(outcome: .apiError(.notAuthor, status: 403))
+        let editSut = ComposeRecadoViewModel(
+            mode: .editing(recadoID: UUID()), initialText: "Editando",
+            apiClient: APIClient(transport: notAuthor, baseURL: url())
+        )
+        let editOutcome = await editSut.submit(onSuccess: { _ in }, closeCompose: { closeCount += 1 })
+
+        XCTAssertEqual(newOutcome, .failed)
+        XCTAssertEqual(editOutcome, .failed)
+        XCTAssertEqual(closeCount, 0, "falha ao publicar ou salvar nunca fecha a tela")
+        XCTAssertEqual(newSut.text, "Não pode sumir")
+    }
+
+    func testPhotoFailureAfterPublishKeepsComposeOpen() async {
+        let created = makeRecado(text: "Com foto")
+        let transport = ComposeStubTransport(outcome: .success(created, status: 201))
+        let uploadTransport = PhotoUploadOutcomeTransport(failingObjectKeys: ["key-0"])
+        let sut = ComposeRecadoViewModel(
+            mode: .new,
+            apiClient: APIClient(transport: transport, baseURL: url()),
+            photoUploadService: PhotoUploadService(transport: uploadTransport)
+        )
+        sut.text = "Com foto"
+        sut.addPhotos([makeInput()])
+        var closeCount = 0
+        var completedCount = 0
+
+        let outcome = await sut.submit(onSuccess: { _ in completedCount += 1 }, closeCompose: { closeCount += 1 })
+
+        XCTAssertEqual(outcome, .publishedWithPhotoFailures)
+        XCTAssertEqual(completedCount, 1, "o recado existe: quem apresentou a tela fica sabendo uma vez")
+        XCTAssertEqual(closeCount, 0, "a foto que falhou continua visível para reenviar")
     }
 }
 

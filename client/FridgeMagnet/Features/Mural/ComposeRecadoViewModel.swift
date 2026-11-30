@@ -97,6 +97,23 @@ final class ComposeRecadoViewModel {
         var remindOffsetSeconds: Int
     }
 
+    /// Resultado de um toque em Postar/Salvar (A12). A tela só fecha em `.published`, e
+    /// quem decide é este view model, chamando `closeCompose`. Antes a tela fechava ao ver
+    /// `errorMessage == nil`, e o bloqueio pela dica de lembrete (que não preenche
+    /// `errorMessage`) fechava a tela e descartava o recado.
+    enum SubmitOutcome: Equatable, Sendable {
+        /// Outro envio já estava em voo; este toque não fez nada.
+        case alreadyInFlight
+        /// A revalidação do lembrete barrou o envio antes da rede; a dica está visível.
+        case blockedByReminder
+        /// Criar ou salvar o recado falhou; nada foi publicado nesta tentativa.
+        case failed
+        /// O recado existe, mas alguma foto não chegou; a tela fica aberta.
+        case publishedWithPhotoFailures
+        /// Tudo publicado; `closeCompose` foi chamado.
+        case published
+    }
+
     /// Lembrete opcional do recado (D-16) — nulo é "sem lembrete"; nunca afeta `canSubmit`
     /// (lembrete é sempre opcional, como menção e localização).
     private(set) var selectedReminder: SelectedReminder?
@@ -283,8 +300,10 @@ final class ComposeRecadoViewModel {
     /// aquela miniatura e segue com as demais; (4) confirmar só as chaves que chegaram a
     /// `uploaded`. O recado tem de existir antes de qualquer chave de objeto, porque a chave é
     /// escopada pelo recado.
-    func submit(onSuccess: (RecadoDTO) -> Void) async {
-        guard !isSubmitting else { return }
+    /// Devolve o `SubmitOutcome`; `closeCompose` só roda em `.published` (A12).
+    @discardableResult
+    func submit(onSuccess: (RecadoDTO) -> Void, closeCompose: () -> Void = {}) async -> SubmitOutcome {
+        guard !isSubmitting else { return .alreadyInFlight }
 
         // Revalidação do lembrete ANTES de qualquer chamada de rede (D-16): a folha de
         // configuração bloqueia a combinação inválida na hora da escolha, mas o tempo
@@ -296,50 +315,29 @@ final class ComposeRecadoViewModel {
         if reminderTouched, let reminder = selectedReminder,
            reminder.eventAt.addingTimeInterval(-TimeInterval(reminder.remindOffsetSeconds)) <= Date() {
             reminderInvalidHint = FMCopy.muralComposeReminderInvalidHint
-            return
+            return .blockedByReminder
         }
 
         isSubmitting = true
         errorMessage = nil
         defer { isSubmitting = false }
 
+        let recado: RecadoDTO
         do {
-            let recado: RecadoDTO
-            let mentionedUserIDs = selectedMentions.map(\.userID)
-            switch mode {
-            case .new:
-                // Na criação não existe "não veio versus veio nulo" (não há estado
-                // anterior a preservar) — o par vai direto nos dois campos opcionais.
-                recado = try await apiClient.createRecado(
-                    CreateRecadoRequest(
-                        text: text,
-                        mentionedUserIDs: mentionedUserIDs,
-                        location: selectedLocation,
-                        eventAt: selectedReminder?.eventAt,
-                        remindOffsetSeconds: selectedReminder?.remindOffsetSeconds
-                    )
-                )
-            case .editing(let recadoID):
-                recado = try await apiClient.updateRecado(
-                    id: recadoID,
-                    UpdateRecadoRequest(
-                        text: text,
-                        mentionedUserIDs: mentionsTouched ? mentionedUserIDs : nil,
-                        location: selectedLocation,
-                        reminder: reminderUpdateForEdit
-                    )
-                )
-            }
-            lastKnownRecadoID = recado.id
-
-            await uploadPendingPhotos(recadoID: recado.id)
-
-            onSuccess(recado)
+            recado = try await createOrUpdateRecado()
         } catch APIClientError.apiError(.notAuthor) {
             errorMessage = FMCopy.muralComposeNotAuthorError
+            return .failed
         } catch {
             errorMessage = FMCopy.muralComposeGenericPublishError
+            return .failed
         }
+        lastKnownRecadoID = recado.id
+
+        await uploadPendingPhotos(recadoID: recado.id)
+
+        onSuccess(recado)
+        return finishPublication(closeCompose: closeCompose)
     }
 
     /// `retryUpload` numa foto em `.failed` refaz presign + envio só daquela miniatura — nunca
@@ -372,6 +370,49 @@ final class ComposeRecadoViewModel {
         } catch {
             setUploadState(photoID: photo.id, to: .failed)
         }
+    }
+
+    /// Cria o recado (modo novo) ou salva a edição (modo edição). Sem rede de fotos.
+    private func createOrUpdateRecado() async throws -> RecadoDTO {
+        let mentionedUserIDs = selectedMentions.map(\.userID)
+        switch mode {
+        case .new:
+            // Na criação não existe "não veio versus veio nulo" (não há estado
+            // anterior a preservar) — o par vai direto nos dois campos opcionais.
+            return try await apiClient.createRecado(
+                CreateRecadoRequest(
+                    text: text,
+                    mentionedUserIDs: mentionedUserIDs,
+                    location: selectedLocation,
+                    eventAt: selectedReminder?.eventAt,
+                    remindOffsetSeconds: selectedReminder?.remindOffsetSeconds
+                )
+            )
+        case .editing(let recadoID):
+            return try await apiClient.updateRecado(
+                id: recadoID,
+                UpdateRecadoRequest(
+                    text: text,
+                    mentionedUserIDs: mentionsTouched ? mentionedUserIDs : nil,
+                    location: selectedLocation,
+                    reminder: reminderUpdateForEdit
+                )
+            )
+        }
+    }
+
+    /// Fim de um envio em que o recado existe: com foto que não chegou, a tela fica aberta
+    /// para reenviar; senão pede para fechar.
+    private func finishPublication(closeCompose: () -> Void) -> SubmitOutcome {
+        let allPhotosUploaded = stagedPhotos.allSatisfy { photo in
+            switch photo.uploadState {
+            case .uploaded: true
+            case .pending, .uploading, .failed: false
+            }
+        }
+        guard allPhotosUploaded else { return .publishedWithPhotoFailures }
+        closeCompose()
+        return .published
     }
 
     // MARK: - Envio de fotos (privado)
