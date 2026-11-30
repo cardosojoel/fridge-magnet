@@ -437,9 +437,9 @@ struct RecadoController: RouteCollection {
         }
 
         recado.text = normalizedText
-        // Substituição (D-12; a única que restou, as menções agora são presença): editar sem enviar localização
-        // limpa as três colunas — resultado nulo aqui grava `nil` nas três, de propósito,
-        // nunca uma omissão.
+        // Substituição (D-12; a única que restou, as menções agora são presença): editar
+        // sem enviar localização limpa as três colunas — resultado nulo aqui grava `nil`
+        // nas três, de propósito, nunca uma omissão.
         recado.locationText = normalizedLocation?.text
         recado.locationLat = normalizedLocation?.lat
         recado.locationLng = normalizedLocation?.lng
@@ -1240,8 +1240,9 @@ struct RecadoController: RouteCollection {
     // MARK: Menções (plano 02-02, D-05/D-06)
 
     /// Deduplica preservando a ordem de chegada e valida cada id contra `household_members`
-    /// SOB a conexão escopada — a própria RLS já limita o universo à casa do requisitante, e
-    /// comparar a contagem de ids encontrados com a de ids pedidos é o que transforma
+    /// SOB a conexão escopada e com filtro explícito por `householdID` — a casa do
+    /// requisitante é garantida pelos dois juntos, não pela RLS sozinha (ver o parágrafo
+    /// abaixo). Comparar a contagem de ids encontrados com a de ids pedidos é o que transforma
     /// "invisível" em "recusado" em vez de "silenciosamente ignorado" (T-02-09). Lança
     /// `MentionValidationError` sem revelar qual id falhou nem se o usuário existe em outra
     /// casa — isso seria um oráculo de existência de conta.

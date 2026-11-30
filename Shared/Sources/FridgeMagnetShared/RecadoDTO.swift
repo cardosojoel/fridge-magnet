@@ -575,7 +575,6 @@ public struct CreateCommentRequest: Codable, Sendable {
     }
 }
 
-
 /// Corpo de `POST /api/v1/recados/reminders/active` (A10) — os ids dos recados que ESTE
 /// aparelho tem com lembrete pendente. O servidor responde quais deles continuam vivos, e o
 /// aparelho remove só os que não voltaram (nunca remove nada se a consulta falhar).
