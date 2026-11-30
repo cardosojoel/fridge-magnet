@@ -90,17 +90,25 @@ struct RootView: View {
 /// (tela de uso diário) e Casa depois (administração), no contêiner de navegação do Material
 /// — barra embaixo no compacto, trilho na lateral no regular e no Mac, ⌘1 e ⌘2. Os destinos
 /// ficam todos vivos (trocar de aba não recarrega nem perde a rolagem; a Casa carrega já na
-/// abertura) e só o selecionado aparece. A Agenda entra como terceiro destino.
+/// abertura) e só o selecionado aparece; tocar de novo na aba da Casa volta à raiz dela, como
+/// a aba nativa fazia. A Agenda entra como terceiro destino.
 private struct InHouseholdView: View {
     @State private var selection: FMAppTab = .mural
+    /// Quantas vezes a aba da Casa foi tocada já estando selecionada (volta à raiz da pilha).
+    @State private var casaReselectCount = 0
 
     var body: some View {
-        MDNavigationContainer(selection: $selection, destinations: FMAppTab.destinations) { tab in
+        MDNavigationContainer(
+            selection: FMAppTab.selection($selection) { tab in
+                if tab == .casa { casaReselectCount += 1 }
+            },
+            destinations: FMAppTab.destinations
+        ) { tab in
             switch tab {
             case .mural:
                 MuralFeedView()
             case .casa:
-                HouseholdView()
+                HouseholdView(reselectCount: casaReselectCount)
             }
         }
     }

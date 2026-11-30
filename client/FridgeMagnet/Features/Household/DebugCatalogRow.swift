@@ -7,9 +7,7 @@ struct DebugCatalogRow: View {
     init() {}
 
     var body: some View {
-        NavigationLink {
-            MDCatalogView()
-        } label: {
+        NavigationLink(value: HouseholdRoute.catalog) {
             Label(FMCopy.debugCatalogRowLabel, systemImage: "paintpalette")
         }
     }

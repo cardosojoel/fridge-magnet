@@ -27,6 +27,16 @@ struct HouseholdView: View {
     @State private var memberPendingRemoval: MemberDTO?
     @State private var isEditNamePresented = false
     @State private var editNameDraft = ""
+    /// Pilha de telas empurradas a partir da Casa (Arquivados e, em DEBUG, o catálogo). Fica em
+    /// estado próprio para o toque repetido na aba da Casa poder voltar à raiz.
+    @State private var path = NavigationPath()
+    /// Contador que o `InHouseholdView` incrementa a cada toque na aba da Casa que já estava
+    /// selecionada; cada mudança esvazia `path` (volta à raiz).
+    private let reselectCount: Int
+
+    init(reselectCount: Int = 0) {
+        self.reselectCount = reselectCount
+    }
 
     var body: some View {
         // Contêiner de navegação (plano 02-12, `<planner_assumptions>` item 1): a linha
@@ -34,7 +44,7 @@ struct HouseholdView: View {
         // contêiner de navegação existia no app — sem ele, a linha não teria para onde
         // empurrar a tela. A barra de navegação da raiz fica visível por padrão; escondê-la
         // é o ajuste previsto no checkpoint de verificação humana, caso incomode.
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
             switch viewModel.state {
             case .loading:
@@ -71,6 +81,12 @@ struct HouseholdView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .jkGlassBackground()
+        .navigationDestination(for: HouseholdRoute.self) { route in
+            HouseholdRoute.destination(for: route)
+        }
+        .onChange(of: reselectCount) {
+            path = NavigationPath()
+        }
         .task {
             viewModel.sessionStore = sessionStore
             await viewModel.load()
@@ -165,9 +181,7 @@ struct HouseholdView: View {
         // vê linha nenhuma: nem desabilitada, nem com texto explicativo (convenção de
         // silêncio na ausência).
         if household.myRole == .admin {
-            NavigationLink {
-                ArchivedRecadosView()
-            } label: {
+            NavigationLink(value: HouseholdRoute.archived) {
                 Label(FMCopy.householdArchivedRowLabel, systemImage: "archivebox")
                     .font(FMTypography.body)
                     .frame(minHeight: FMLayout.memberRowMinHeight)
