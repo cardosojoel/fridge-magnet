@@ -136,6 +136,35 @@ final class DeviceTokenTests: XCTestCase {
         }
     }
 
+    private static func fetchMembers(app: Application, bearer: String) async throws -> [MemberDTO] {
+        var captured: [MemberDTO]?
+        try await app.testable().test(
+            .GET, "/api/v1/households/current/members",
+            beforeRequest: { (req: inout XCTHTTPRequest) async throws in
+                req.headers.bearerAuthorization = BearerAuthorization(token: bearer)
+            },
+            afterResponse: { (res: XCTHTTPResponse) async throws in
+                XCTAssertEqual(res.status, .ok)
+                captured = try res.content.decode([MemberDTO].self)
+            }
+        )
+        return try XCTUnwrap(captured)
+    }
+
+    private static func deleteRequest(app: Application, bearer: String, path: String) async throws -> HTTPStatus {
+        var capturedStatus: HTTPStatus = .internalServerError
+        try await app.testable().test(
+            .DELETE, path,
+            beforeRequest: { (req: inout XCTHTTPRequest) async throws in
+                req.headers.bearerAuthorization = BearerAuthorization(token: bearer)
+            },
+            afterResponse: { (res: XCTHTTPResponse) async throws in
+                capturedStatus = res.status
+            }
+        )
+        return capturedStatus
+    }
+
     private static func postMentionRecado(
         app: Application,
         bearer: String,
@@ -665,6 +694,84 @@ final class DeviceTokenTests: XCTestCase {
                 app: app, householdID: householdA.id, userID: ana.id, apnsToken: token
             )
             XCTAssertEqual(underA, 0, "a conta anterior perde o aparelho mesmo quando a atual não tem casa")
+        }
+    }
+
+    // MARK: A1 — saída e remoção desligam o aparelho
+
+    func testRemovingMemberDeletesTheirDevicesInThatHousehold() async throws {
+        try await TestSupport.withApp { app in
+            let (household, members) = try await TestSupport.makeHouseholdWithMembers(app: app, count: 2)
+            let admin = members[0]
+            let maria = members[1]
+            let token = "device-token-removed-member"
+            let registered = try await Self.postDevice(
+                app: app, bearer: maria.token,
+                body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+            )
+            XCTAssertEqual(registered.status, .created)
+
+            let list = try await Self.fetchMembers(app: app, bearer: admin.token)
+            let mariaMembership = try XCTUnwrap(list.first { $0.userID == maria.userID })
+            let status = try await Self.deleteRequest(
+                app: app, bearer: admin.token,
+                path: "/api/v1/households/current/members/\(mariaMembership.id.uuidString)"
+            )
+            XCTAssertEqual(status, .noContent)
+
+            let underHousehold = try await Self.countDeviceTokenRows(app: app, householdID: household.id, apnsToken: token)
+            XCTAssertEqual(underHousehold, 0, "a casa não guarda o aparelho de quem foi removido")
+            let underMaria = try await Self.countDeviceTokenRows(
+                app: app, householdID: nil, userID: maria.userID, apnsToken: token
+            )
+            XCTAssertEqual(underMaria, 0, "a linha foi apagada, não só escondida")
+        }
+    }
+
+    func testRemovingMemberKeepsOtherMembersDevices() async throws {
+        try await TestSupport.withApp { app in
+            let (household, members) = try await TestSupport.makeHouseholdWithMembers(app: app, count: 2)
+            let admin = members[0]
+            let maria = members[1]
+            let adminToken = "device-token-admin-stays"
+            _ = try await Self.postDevice(
+                app: app, bearer: admin.token,
+                body: DeviceRegistrationRequest(apnsToken: adminToken, platform: .ios, environment: .sandbox)
+            )
+
+            let list = try await Self.fetchMembers(app: app, bearer: admin.token)
+            let mariaMembership = try XCTUnwrap(list.first { $0.userID == maria.userID })
+            _ = try await Self.deleteRequest(
+                app: app, bearer: admin.token,
+                path: "/api/v1/households/current/members/\(mariaMembership.id.uuidString)"
+            )
+
+            let adminRows = try await Self.countDeviceTokenRows(app: app, householdID: household.id, apnsToken: adminToken)
+            XCTAssertEqual(adminRows, 1)
+        }
+    }
+
+    func testLeavingHouseholdDeletesOwnDevicesInThatHousehold() async throws {
+        try await TestSupport.withApp { app in
+            let (household, members) = try await TestSupport.makeHouseholdWithMembers(app: app, count: 2)
+            let maria = members[1]
+            let token = "device-token-left-household"
+            _ = try await Self.postDevice(
+                app: app, bearer: maria.token,
+                body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+            )
+
+            let status = try await Self.deleteRequest(
+                app: app, bearer: maria.token, path: "/api/v1/households/current/membership"
+            )
+            XCTAssertEqual(status, .noContent)
+
+            let underHousehold = try await Self.countDeviceTokenRows(app: app, householdID: household.id, apnsToken: token)
+            XCTAssertEqual(underHousehold, 0)
+            let underMaria = try await Self.countDeviceTokenRows(
+                app: app, householdID: nil, userID: maria.userID, apnsToken: token
+            )
+            XCTAssertEqual(underMaria, 0)
         }
     }
 }

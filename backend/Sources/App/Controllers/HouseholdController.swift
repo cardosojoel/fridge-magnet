@@ -470,6 +470,15 @@ struct HouseholdController: RouteCollection {
         }
 
         try await member.delete(on: req.scopedDB)
+        // O aparelho de quem foi removido deixa de receber avisos desta casa (achado A1).
+        // Mesma transação e mesma RLS da remoção. Fica depois de `lockHouseholdRow` e do
+        // DELETE da filiação de propósito: um registro concorrente da mesma pessoa ou já
+        // terminou (e este comando, com snapshot novo, apaga a linha dele) ou espera a trava
+        // da casa e é recusado por `claim_device_token`.
+        try await DeviceToken.query(on: req.scopedDB)
+            .filter(\.$user.$id == member.$user.id)
+            .filter(\.$household.$id == context.householdID)
+            .delete()
         return Response(status: .noContent)
     }
 
@@ -522,6 +531,12 @@ struct HouseholdController: RouteCollection {
         }
 
         try await membership.delete(on: req.scopedDB)
+        // Quem sai da casa deixa de receber avisos dela em todos os seus aparelhos (achado A1).
+        // Mesma ordem de `removeMember` (trava da casa, filiação, aparelhos): ver o comentário lá.
+        try await DeviceToken.query(on: req.scopedDB)
+            .filter(\.$user.$id == userID)
+            .filter(\.$household.$id == context.householdID)
+            .delete()
         return Response(status: .noContent)
     }
 
