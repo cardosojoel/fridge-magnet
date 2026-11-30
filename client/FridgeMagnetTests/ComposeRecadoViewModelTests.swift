@@ -1333,6 +1333,9 @@ final class ComposeRecadoViewModelTests: XCTestCase {
         XCTAssertEqual(outcome, .publishedWithPhotoFailures)
         XCTAssertEqual(completedCount, 1, "o recado existe: quem apresentou a tela fica sabendo uma vez")
         XCTAssertEqual(closeCount, 0, "a foto que falhou continua visível para reenviar")
+        let uploadCount = await uploadTransport.callCount
+        XCTAssertEqual(uploadCount, 1, "o envio da foto foi tentado")
+        XCTAssertEqual(sut.stagedPhotos.first?.uploadState, .failed, "a foto falhou no envio, não ficou pendente")
     }
 
     // MARK: Fotos depois de publicado (A13)
@@ -1740,6 +1743,31 @@ final class ComposeRecadoViewModelTests: XCTestCase {
         XCTAssertEqual(batches, [["key-0"], ["key-0"]])
         XCTAssertEqual(sut.stagedPhotos.first?.uploadState, .uploaded(objectKey: "key-0"))
         XCTAssertNil(sut.errorMessage)
+    }
+
+    func testPerPhotoRetryWhoseReconfirmFailsAgainKeepsTheKeyAndNeverUploadsAgain() async throws {
+        let gated = ComposePhotoGateTransport(
+            recado: makeRecado(text: "Confirm perdido"),
+            confirmFailures: [1: .serverDown, 2: .serverDown]
+        )
+        let uploadTransport = PhotoUploadOutcomeTransport()
+        let sut = makeGatedPhotoSut(gated, uploadTransport: uploadTransport)
+        sut.addPhotos([makeInput()])
+        await sut.submit { _ in }
+        let photoID = try XCTUnwrap(sut.stagedPhotos.first?.id)
+
+        await sut.retryUpload(photoID: photoID)
+
+        let presignCount = await gated.presignCount
+        let uploadCount = await uploadTransport.callCount
+        let batches = await gated.confirmedKeyBatches
+        XCTAssertEqual(presignCount, 1, "motivo desconhecido de novo: link novo daria chave nova e a foto em dobro")
+        XCTAssertEqual(uploadCount, 1, "os bytes nunca sobem de novo")
+        XCTAssertEqual(batches, [["key-0"], ["key-0"]])
+        let photo = try XCTUnwrap(sut.stagedPhotos.first)
+        XCTAssertEqual(photo.uploadState, .failed)
+        XCTAssertEqual(photo.unconfirmedObjectKey, "key-0", "a chave continua guardada para a próxima tentativa")
+        XCTAssertEqual(sut.errorMessage, FMCopy.muralComposePhotoUploadPartialFailure)
     }
 }
 

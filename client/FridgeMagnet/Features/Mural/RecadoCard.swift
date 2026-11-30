@@ -20,11 +20,12 @@ extension RecadoDTO: Identifiable {}
 /// nome do autor + horário relativo, carrossel de fotos (quando há foto), texto com truncagem
 /// em ~5 linhas e "ver mais" inline, chips de menção (quando há menção), barra de reação de
 /// conjunto fechado (D-07/D-07b), botão Comentar (sempre, A14), e prévia dos 2 últimos
-/// comentários com link para o detalhe a partir de 3. O menu de overflow `ellipsis` é mostrado quando há algum item para exibir:
-/// o recado é meu (Editar/Apagar, D-03) **ou** algum sinal de permissão calculado no servidor
-/// (`canPin`/`canArchive`, D-14/D-15) está verdadeiro — o cliente nunca decide isso comparando
-/// papel/nome/posição. Os diálogos de confirmação de apagar e de arquivar moram aqui (não no
-/// chamador): `onDelete`/`onArchive` só são invocados depois que a pessoa confirma.
+/// comentários com link para o detalhe a partir de 3. O menu de overflow `ellipsis` é mostrado
+/// quando há algum item para exibir: o recado é meu (Editar/Apagar, D-03) **ou** algum sinal de
+/// permissão calculado no servidor (`canPin`/`canArchive`, D-14/D-15) está verdadeiro — o cliente
+/// nunca decide isso comparando papel/nome/posição. Os diálogos de confirmação de apagar e de
+/// arquivar moram aqui (não no chamador): `onDelete`/`onArchive` só são invocados depois que a
+/// pessoa confirma.
 struct RecadoCard: View {
     let recado: RecadoDTO
     /// URLs de leitura das fotos deste recado — passadas pela view pai
