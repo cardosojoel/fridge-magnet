@@ -1,5 +1,6 @@
 import AuthenticationServices
 import FridgeMagnetShared
+import MaterialDesign
 import SwiftUI
 
 /// Tela de login. D-01: a ordem dos três botões é sempre Apple, Google, Microsoft — Apple
@@ -22,46 +23,46 @@ struct LoginView: View {
     @State private var appleCoordinator = AppleSignInCoordinator()
 
     var body: some View {
-        VStack(spacing: FMSpacing.xl) {
-            Spacer(minLength: FMSpacing.xxxl)
+        VStack(spacing: MDSpacing.s32) {
+            Spacer(minLength: MDSpacing.s64)
 
-            VStack(spacing: FMSpacing.sm) {
+            VStack(spacing: MDSpacing.s8) {
                 Text(FMCopy.appName)
-                    .font(FMTypography.display)
+                    .mdTypography(.displaySmall)
+                    .foregroundStyle(.md(.onSurface))
                     .multilineTextAlignment(.center)
 
                 Text(FMCopy.loginTagline)
-                    .font(FMTypography.body)
-                    .foregroundStyle(.secondary)
+                    .mdTypography(.bodyLarge)
+                    .foregroundStyle(.md(.onSurfaceVariant))
                     .multilineTextAlignment(.center)
             }
 
             Spacer()
 
             if let errorMessage = viewModel.errorMessage {
-                VStack(spacing: FMSpacing.sm) {
+                VStack(spacing: MDSpacing.s8) {
                     Text(errorMessage)
-                        .font(FMTypography.label)
-                        .foregroundStyle(FMColor.jkDestructive)
+                        .mdTypography(.bodyMedium)
+                        .foregroundStyle(.md(.error))
                         .multilineTextAlignment(.center)
 
                     Button(FMCopy.loginErrorRetry) {
                         viewModel.clearError()
                     }
-                    .font(FMTypography.body)
+                    .buttonStyle(.md(.text))
                 }
             }
 
-            VStack(spacing: FMSpacing.sm) {
+            VStack(spacing: MDSpacing.s8) {
                 appleRow
                 googleRow
                 microsoftRow
             }
 
-            Spacer(minLength: FMSpacing.xl)
+            Spacer(minLength: MDSpacing.s32)
         }
-        .padding(.horizontal, FMSpacing.lg)
-        .jkGlassBackground()
+        .padding(.horizontal, MDSpacing.s24)
     }
 
     /// Enquanto `.apple` está em andamento, o controle inteiro troca para `ProgressView` no
@@ -77,8 +78,9 @@ struct LoginView: View {
     private var appleRow: some View {
         if viewModel.isInProgress(.apple) {
             ProgressView()
-                .frame(maxWidth: .infinity, minHeight: FMLayout.minTapTarget)
-                .background(colorScheme == .dark ? Color.white : Color.black, in: FMLayout.controlShape)
+                .progressViewStyle(.mdCircular(indicator: .inverseOnSurface))
+                .frame(maxWidth: .infinity, minHeight: FMAppMetrics.loginButtonMinHeight)
+                .background(colorScheme == .dark ? Color.white : Color.black, in: MDRoundedShape(.medium))
         } else {
             Button {
                 // Mesma ordem do fluxo antigo: `beginApple()` roda no toque, antes de o
@@ -94,13 +96,12 @@ struct LoginView: View {
                 }
             } label: {
                 Label(FMCopy.loginContinueWithApple, systemImage: "apple.logo")
-                    .font(FMTypography.body)
-                    .fontWeight(.semibold)
-                    .frame(maxWidth: .infinity, minHeight: FMLayout.minTapTarget)
+                    .mdTypography(.titleMedium)
+                    .frame(maxWidth: .infinity, minHeight: FMAppMetrics.loginButtonMinHeight)
             }
             .buttonStyle(.plain)
             .foregroundStyle(colorScheme == .dark ? Color.black : Color.white)
-            .background(colorScheme == .dark ? Color.white : Color.black, in: FMLayout.controlShape)
+            .background(colorScheme == .dark ? Color.white : Color.black, in: MDRoundedShape(.medium))
             .disabled(viewModel.isDisabled(.apple))
         }
     }
@@ -109,13 +110,16 @@ struct LoginView: View {
         Button {
             Task { await viewModel.signInWithGoogle(exchange: exchange(provider: .google)) }
         } label: {
-            if viewModel.isInProgress(.google) {
-                ProgressView()
-            } else {
-                Text(FMCopy.loginContinueWithGoogle)
+            Group {
+                if viewModel.isInProgress(.google) {
+                    ProgressView()
+                } else {
+                    Text(FMCopy.loginContinueWithGoogle)
+                }
             }
+            .frame(minHeight: FMAppMetrics.loginButtonMinHeight)
         }
-        .buttonStyle(.jkPrimary)
+        .buttonStyle(.md(.outlined, fullWidth: true))
         .disabled(viewModel.isInProgress(.google) || viewModel.isDisabled(.google))
     }
 
@@ -123,13 +127,16 @@ struct LoginView: View {
         Button {
             Task { await viewModel.signInWithMicrosoft(exchange: exchange(provider: .microsoft)) }
         } label: {
-            if viewModel.isInProgress(.microsoft) {
-                ProgressView()
-            } else {
-                Text(FMCopy.loginContinueWithMicrosoft)
+            Group {
+                if viewModel.isInProgress(.microsoft) {
+                    ProgressView()
+                } else {
+                    Text(FMCopy.loginContinueWithMicrosoft)
+                }
             }
+            .frame(minHeight: FMAppMetrics.loginButtonMinHeight)
         }
-        .buttonStyle(.jkPrimary)
+        .buttonStyle(.md(.outlined, fullWidth: true))
         .disabled(viewModel.isInProgress(.microsoft) || viewModel.isDisabled(.microsoft))
     }
 

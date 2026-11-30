@@ -1,4 +1,5 @@
 import SwiftUI
+import MaterialDesign
 
 /// Estado de navegação de nível superior do app inteiro.
 ///
@@ -38,6 +39,8 @@ struct RootView: View {
     /// (persistido, D-14) é o que impede o sheet de reabrir depois de concedido ou recusado —
     /// este `@State` só controla a apresentação da instância atual do app.
     @State private var isNotificationPrimerPresented = false
+    /// Tema escolhido neste aparelho (azul ou rosa); ausente até alguém escolher.
+    @AppStorage(FMThemePreference.storageKey) private var storedTheme: MDTheme?
 
     init(pushRegistrationService: PushRegistrationService = PushRegistrationService(apiClient: APIClient())) {
         _pushRegistrationService = State(initialValue: pushRegistrationService)
@@ -75,26 +78,38 @@ struct RootView: View {
         .sheet(isPresented: $isNotificationPrimerPresented) {
             NotificationPrimerView(pushRegistrationService: pushRegistrationService)
         }
+        // Por último: o primer (folha) e tudo o que as telas apresentam herdam tema, tinta e
+        // estilo de progresso.
+        .progressViewStyle(.mdCircular)
+        .mdBackground()
+        .mdTheme(FMThemePreference.resolvedTheme(storedTheme))
     }
 }
 
-/// Destino de `.inHousehold` desde o plano 02-05 — assunção do planejador registrada em
-/// `<planner_assumptions>` do plano (o `02-UI-SPEC.md` fixa o título/FAB do feed, mas não
-/// diz como o mural e a tela da casa convivem): duas abas, Mural primeiro (tela de uso
-/// diário) e Casa depois (administração). Rótulos de `FMCopy`, confirmados no checkpoint de
-/// verificação humana do plano.
+/// Destino de `.inHousehold` desde o plano 02-05: dois destinos (`FMAppTab`), Mural primeiro
+/// (tela de uso diário) e Casa depois (administração), no contêiner de navegação do Material
+/// — barra embaixo no compacto, trilho na lateral no regular e no Mac, ⌘1 e ⌘2. Os destinos
+/// ficam todos vivos (trocar de aba não recarrega nem perde a rolagem; a Casa carrega já na
+/// abertura) e só o selecionado aparece; tocar de novo na aba da Casa volta à raiz dela, como
+/// a aba nativa fazia. A Agenda entra como terceiro destino.
 private struct InHouseholdView: View {
-    var body: some View {
-        TabView {
-            MuralFeedView()
-                .tabItem {
-                    Label(FMCopy.muralTabLabel, systemImage: "rectangle.stack")
-                }
+    @State private var selection: FMAppTab = .mural
+    /// Quantas vezes a aba da Casa foi tocada já estando selecionada (volta à raiz da pilha).
+    @State private var casaReselectCount = 0
 
-            HouseholdView()
-                .tabItem {
-                    Label(FMCopy.householdTabLabel, systemImage: "house.fill")
-                }
+    var body: some View {
+        MDNavigationContainer(
+            selection: FMAppTab.selection($selection) { tab in
+                if tab == .casa { casaReselectCount += 1 }
+            },
+            destinations: FMAppTab.destinations
+        ) { tab in
+            switch tab {
+            case .mural:
+                MuralFeedView()
+            case .casa:
+                HouseholdView(reselectCount: casaReselectCount)
+            }
         }
     }
 }

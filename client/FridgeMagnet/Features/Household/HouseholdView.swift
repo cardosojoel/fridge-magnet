@@ -1,4 +1,5 @@
 import FridgeMagnetShared
+import MaterialDesign
 import SwiftUI
 
 /// Tela da casa — nome e lista de membros (IDENT-03/IDENT-04/IDENT-05), com os três estados
@@ -16,9 +17,10 @@ import SwiftUI
 /// + `contextMenu` equivalente para macOS, onde não há swipe) e sair da casa (linha
 /// destrutiva no rodapé, qualquer papel). A tela precisou virar um `List` — `.swipeActions`
 /// só funciona em linhas de `List`, não em `ScrollView`/`VStack` — mas cada linha continua
-/// sendo um `FMCard` sobre Material, com o chrome padrão de lista escondido
-/// (`.listRowSeparator`/`.listRowBackground`), para manter o visual estabelecido pelos planos
-/// 01-07/01-09.
+/// sendo um `MDCard(.filled)` do Material, com o chrome padrão de lista escondido
+/// (`.listRowSeparator`/`.listRowBackground`), para manter a estrutura estabelecida pelos
+/// planos 01-07/01-09. Na raiz, a barra superior é a `MDTopAppBar` (a barra do sistema fica
+/// escondida só aqui, no iOS).
 struct HouseholdView: View {
     @Environment(SessionStore.self) private var sessionStore
     @State private var viewModel = HouseholdViewModel()
@@ -27,14 +29,29 @@ struct HouseholdView: View {
     @State private var memberPendingRemoval: MemberDTO?
     @State private var isEditNamePresented = false
     @State private var editNameDraft = ""
+    /// Há conteúdo da lista por baixo da barra superior (acende a sombra de "rolado").
+    @State private var isScrolled = false
+    /// Pilha de telas empurradas a partir da Casa (Arquivados e, em DEBUG, o catálogo). Fica em
+    /// estado próprio para o toque repetido na aba da Casa poder voltar à raiz.
+    @State private var path = NavigationPath()
+    /// Contador que o `InHouseholdView` incrementa a cada toque na aba da Casa que já estava
+    /// selecionada; cada mudança esvazia `path` (volta à raiz).
+    private let reselectCount: Int
+
+    /// Título da barra superior da raiz da Casa: o mesmo rótulo da aba.
+    static let topBarTitle: String = FMCopy.householdTabLabel
+
+    init(reselectCount: Int = 0) {
+        self.reselectCount = reselectCount
+    }
 
     var body: some View {
         // Contêiner de navegação (plano 02-12, `<planner_assumptions>` item 1): a linha
         // "Arquivados" do contrato é uma linha de navegação padrão com chevron, e nenhum
         // contêiner de navegação existia no app — sem ele, a linha não teria para onde
-        // empurrar a tela. A barra de navegação da raiz fica visível por padrão; escondê-la
-        // é o ajuste previsto no checkpoint de verificação humana, caso incomode.
-        NavigationStack {
+        // empurrar a tela. A barra do sistema da raiz é trocada pela `MDTopAppBar` no iOS; ela
+        // volta sozinha nas telas empurradas (Arquivados), com o botão de voltar e o gesto.
+        NavigationStack(path: $path) {
             List {
             switch viewModel.state {
             case .loading:
@@ -47,10 +64,16 @@ struct HouseholdView: View {
 
             if let actionErrorMessage = viewModel.actionErrorMessage {
                 Text(actionErrorMessage)
-                    .font(FMTypography.label)
-                    .foregroundStyle(FMColor.jkDestructive)
+                    .mdTypography(.bodyMedium)
+                    .foregroundStyle(.md(.error))
                     .plainRow()
             }
+
+            DeviceThemeRow().plainRow()
+
+            #if DEBUG
+            DebugCatalogRow().plainRow()
+            #endif
 
             // "Sair da casa" (01-UI-SPEC.md): linha destrutiva no rodapé, visível para
             // qualquer papel — não depende de `myRole`.
@@ -58,13 +81,27 @@ struct HouseholdView: View {
                 isLeaveConfirmationPresented = true
             } label: {
                 Text(FMCopy.householdLeaveRowLabel)
+                    .mdTypography(.labelLarge)
+                    .foregroundStyle(.md(.error))
             }
-            .tint(FMColor.jkDestructive)
             .plainRow()
             }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .jkGlassBackground()
+        .mdBackground()
+        .safeAreaInset(edge: .top, spacing: 0) {
+            MDTopAppBar(title: Self.topBarTitle, isScrolled: isScrolled)
+        }
+        .fmTracksTopBarScroll($isScrolled)
+        #if os(iOS)
+        .toolbarVisibility(.hidden, for: .navigationBar)
+        #endif
+        .navigationDestination(for: HouseholdRoute.self) { route in
+            HouseholdRoute.destination(for: route)
+        }
+        .onChange(of: reselectCount) {
+            path = NavigationPath()
+        }
         .task {
             viewModel.sessionStore = sessionStore
             await viewModel.load()
@@ -122,13 +159,11 @@ struct HouseholdView: View {
         }
     }
 
-    /// 3 linhas de esqueleto em `jkCardSurface` durante a carga inicial (01-UI-SPEC.md
+    /// Linhas de esqueleto do Material durante a carga inicial (01-UI-SPEC.md
     /// "loading | member-list").
     private var loadingSkeleton: some View {
-        ForEach(0..<3, id: \.self) { _ in
-            RoundedRectangle(cornerRadius: FMLayout.cardCornerRadius, style: .continuous)
-                .fill(.regularMaterial)
-                .frame(height: FMLayout.memberRowMinHeight)
+        ForEach(0..<FMSkeleton.rowCount, id: \.self) { _ in
+            FMSkeletonCard(height: FMAppMetrics.memberRowMinHeight)
                 .plainRow()
         }
     }
@@ -159,12 +194,14 @@ struct HouseholdView: View {
         // vê linha nenhuma: nem desabilitada, nem com texto explicativo (convenção de
         // silêncio na ausência).
         if household.myRole == .admin {
-            NavigationLink {
-                ArchivedRecadosView()
-            } label: {
-                Label(FMCopy.householdArchivedRowLabel, systemImage: "archivebox")
-                    .font(FMTypography.body)
-                    .frame(minHeight: FMLayout.memberRowMinHeight)
+            NavigationLink(value: HouseholdRoute.archived) {
+                MDListItem(headline: FMCopy.householdArchivedRowLabel) {
+                    // O MDListItem junta os filhos num só elemento de acessibilidade; sem esconder
+                    // o ícone, o VoiceOver leria o nome do símbolo antes de "Arquivados" (antes,
+                    // o `Label` já não anunciava o ícone).
+                    Image(systemName: "archivebox")
+                        .accessibilityHidden(true)
+                }
             }
             .plainRow()
         }
@@ -175,10 +212,11 @@ struct HouseholdView: View {
     /// `swipeActions`/`contextMenu` individual.
     @ViewBuilder
     private func householdHeader(household: HouseholdDTO, members: [MemberDTO]) -> some View {
-        VStack(alignment: .leading, spacing: FMSpacing.md) {
+        VStack(alignment: .leading, spacing: MDSpacing.s16) {
             HStack(alignment: .firstTextBaseline) {
                 Text(household.name)
-                    .font(FMTypography.display)
+                    .mdTypography(.headlineMedium)
+                    .foregroundStyle(.md(.onSurface))
                     .lineLimit(1)
                     .truncationMode(.tail)
 
@@ -191,29 +229,29 @@ struct HouseholdView: View {
                     Button {
                         isInviteSheetPresented = true
                     } label: {
-                        Label(FMCopy.householdInviteCTA, systemImage: "person.badge.plus")
+                        MDButtonLabel(title: FMCopy.householdInviteCTA, systemImage: "person.badge.plus")
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(FMColor.jkAccent)
+                    .buttonStyle(.md(.filled))
                 }
             }
 
             // Zero-one-many (01-UI-SPEC.md "zero-one-many | member-list"): singular só com 1
             // membro, plural cobre 2–10 sem mudar de cópia na fronteira de 10.
             Text(members.count == 1 ? FMCopy.householdMemberCountSingular : FMCopy.householdMemberCountPlural(members.count))
-                .font(FMTypography.label)
-                .foregroundStyle(.secondary)
+                .mdTypography(.bodyMedium)
+                .foregroundStyle(.md(.onSurfaceVariant))
 
             // n=1: cópia no singular em vez de um estado vazio genérico (01-UI-SPEC.md
             // "zero-one-many | member-list") — a casa recém-criada sempre tem o criador como
             // único membro nesta fatia.
             if members.count <= 1 {
-                VStack(alignment: .leading, spacing: FMSpacing.xs) {
+                VStack(alignment: .leading, spacing: MDSpacing.s4) {
                     Text(FMCopy.householdSingleMemberHeading)
-                        .font(FMTypography.heading)
+                        .mdTypography(.titleLarge)
+                        .foregroundStyle(.md(.onSurface))
                     Text(FMCopy.householdSingleMemberBody)
-                        .font(FMTypography.label)
-                        .foregroundStyle(.secondary)
+                        .mdTypography(.bodyMedium)
+                        .foregroundStyle(.md(.onSurfaceVariant))
                 }
             }
         }
@@ -225,12 +263,13 @@ struct HouseholdView: View {
     /// primeira autorização, então sem este ponto de edição quem perde esse momento fica
     /// "Sem nome" para sempre (vale também para Google/Microsoft sem nome no perfil).
     private func memberRow(_ member: MemberDTO) -> some View {
-        FMCard {
-            HStack(spacing: FMSpacing.sm) {
-                monogram(for: member.displayName)
+        MDCard(.filled) {
+            HStack(spacing: MDSpacing.s8) {
+                FMMonogramAvatar(initial: FMMonogramAvatar.memberInitial(member.displayName))
 
                 Text(member.displayName ?? FMCopy.householdUnnamedMember)
-                    .font(FMTypography.body)
+                    .mdTypography(.bodyLarge)
+                    .foregroundStyle(.md(.onSurface))
                     .lineLimit(1)
                     .truncationMode(.tail)
 
@@ -242,22 +281,15 @@ struct HouseholdView: View {
 
                 FMRoleBadge(role: member.role.asHouseholdRole)
             }
-            .frame(minHeight: FMLayout.memberRowMinHeight)
+            .frame(minHeight: FMAppMetrics.memberRowMinHeight)
         }
     }
 
     private func editNameButton(currentName: String?) -> some View {
-        Button {
+        MDIconButton(systemImage: "pencil", accessibilityLabel: FMCopy.householdEditNameAction) {
             editNameDraft = currentName ?? ""
             isEditNamePresented = true
-        } label: {
-            Image(systemName: "pencil")
-                .foregroundStyle(.secondary)
-                .frame(minWidth: FMLayout.minTapTarget, minHeight: FMLayout.minTapTarget)
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(FMCopy.householdEditNameAction)
     }
 
     /// Compartilhado por `swipeActions` e `contextMenu` — mesma ação, dois pontos de entrada
@@ -269,14 +301,6 @@ struct HouseholdView: View {
         } label: {
             Label(FMCopy.householdRemoveActionLabel, systemImage: "person.badge.minus")
         }
-    }
-
-    private func monogram(for displayName: String?) -> some View {
-        let initial = displayName?.trimmingCharacters(in: .whitespaces).first.map(String.init)?.uppercased() ?? "?"
-        return Text(initial)
-            .font(FMTypography.body.weight(.semibold))
-            .frame(width: FMLayout.memberRowMinHeight - FMSpacing.md, height: FMLayout.memberRowMinHeight - FMSpacing.md)
-            .background(FMColor.jkCardSurfaceBase, in: Circle())
     }
 
     /// Erro de carga com Tentar de novo inline — preserva a última lista boa (nome +
@@ -293,15 +317,15 @@ struct HouseholdView: View {
             loadedContent(household: lastGood.household, members: lastGood.members)
         }
 
-        VStack(spacing: FMSpacing.sm) {
+        VStack(spacing: MDSpacing.s8) {
             Text(message)
-                .font(FMTypography.label)
-                .foregroundStyle(FMColor.jkDestructive)
+                .mdTypography(.bodyMedium)
+                .foregroundStyle(.md(.error))
 
             Button(FMCopy.retryButtonLabel) {
                 Task { await viewModel.load() }
             }
-            .font(FMTypography.body)
+            .buttonStyle(.md(.text))
         }
         .plainRow()
     }
@@ -322,8 +346,8 @@ private extension MemberRole {
 
 private extension View {
     /// Esconde o chrome padrão de linha de `List` (separador + fundo) — cada linha desta
-    /// tela já traz o próprio fundo (`FMCard`/Material) ou é um bloco de texto solto sobre o
-    /// `jkGlassBackground()` da tela inteira.
+    /// tela já traz o próprio fundo (`MDCard`) ou é um bloco de texto solto sobre o
+    /// `mdBackground()` da tela inteira.
     func plainRow() -> some View {
         listRowSeparator(.hidden)
             .listRowBackground(Color.clear)

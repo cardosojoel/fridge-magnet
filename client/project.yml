@@ -19,6 +19,9 @@ settings:
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
 packages:
+  # Design system Material 3 (Plano A) — pacote local; a chave difere do produto, por isso `product:`.
+  DesignSystem:
+    path: ../desing-system
   # Pacote SPM local — contrato de DTOs compartilhado com o backend (plano 01-01, ver
   # Shared/Package.swift). O cliente importa `FridgeMagnetShared` para falar exatamente a mesma
   # forma de request/response que `AuthController`/`HouseholdController` esperam, sem
@@ -47,6 +50,8 @@ targets:
       - path: FridgeMagnet
     dependencies:
       - package: FridgeMagnetShared
+      - package: DesignSystem
+        product: MaterialDesign
       - package: GoogleSignIn
         product: GoogleSignIn
       - package: MSAL
@@ -131,6 +136,7 @@ targets:
     scheme:
       testTargets:
         - FridgeMagnetTests
+        - package: DesignSystem/MaterialDesignTests
   FridgeMagnetTests:
     type: bundle.unit-test
     supportedDestinations: [iOS, macOS]
@@ -139,6 +145,8 @@ targets:
     dependencies:
       - target: FridgeMagnet
       - package: FridgeMagnetShared
+      - package: DesignSystem
+        product: MaterialDesign
     settings:
       base:
         # XcodeGen infere TEST_HOST/BUNDLE_LOADER automaticamente a partir da dependência

@@ -178,5 +178,18 @@ struct FridgeMagnetApp: App {
                     deepLinkRouter.handle(url: url)
                 }
         }
+        .commands {
+            FridgeMagnetCommands()
+        }
+    }
+}
+
+/// Comandos de menu do app. O app é de janela única (uma só `WindowGroup`, estado de sessão e de
+/// casa por instância), então o item "Nova Janela" que a `WindowGroup` põe no menu Arquivo do Mac
+/// sai: ele ocupava Command N, o atalho do botão de criar recado do Mural. Sem o item, o teclado
+/// dispara só o compose e o menu não anuncia um atalho que não funciona.
+struct FridgeMagnetCommands: Commands {
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {}
     }
 }

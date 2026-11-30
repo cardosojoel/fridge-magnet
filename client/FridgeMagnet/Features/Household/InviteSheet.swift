@@ -1,9 +1,10 @@
 import FridgeMagnetShared
+import MaterialDesign
 import SwiftUI
 
 /// Folha apresentada pelo botão Convidar da `HouseholdView` (D-05, IDENT-04) — código em
-/// destaque em `jkAccent` (01-UI-SPEC.md § Color reserva o acento exatamente para os
-/// caracteres do convite), data de expiração e um `ShareLink` com a URL do convite.
+/// destaque na cor primária do Material (01-UI-SPEC.md § Color reserva o acento exatamente
+/// para os caracteres do convite), data de expiração e um `ShareLink` com a URL do convite.
 ///
 /// A folha só lista o que `listInvites()` devolveu (rota sob RLS): um convite de outra casa
 /// não tem como chegar aqui (IDENT-05, T-09-03). Quem abre este sheet já passou pelo gate
@@ -13,64 +14,65 @@ struct InviteSheet: View {
     @State private var viewModel = InviteSheetViewModel()
 
     var body: some View {
-        VStack(spacing: FMSpacing.lg) {
-            Text(FMCopy.inviteSheetHeading)
-                .font(FMTypography.heading)
+        VStack(spacing: 0) {
+            MDSheetHeader(title: FMCopy.inviteSheetHeading)
 
-            switch viewModel.state {
-            case .loading:
-                ProgressView()
-            case .loaded(let invite):
-                inviteContent(invite)
-            case .error(let message):
-                errorContent(message: message)
+            VStack(spacing: MDSpacing.s24) {
+                switch viewModel.state {
+                case .loading:
+                    ProgressView()
+                case .loaded(let invite):
+                    inviteContent(invite)
+                case .error(let message):
+                    errorContent(message: message)
+                }
             }
+            .padding(.horizontal, MDSpacing.s24)
+            .padding(.bottom, MDSpacing.s24)
 
-            Spacer()
+            Spacer(minLength: 0)
         }
-        .padding(FMSpacing.lg)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.thickMaterial)
+        .mdSheetStyle()
         .presentationDetents([.medium])
-        .presentationCornerRadius(FMLayout.sheetCornerRadius)
         .task {
             await viewModel.loadOrCreateInvite()
         }
     }
 
     private func inviteContent(_ invite: InviteDTO) -> some View {
-        VStack(spacing: FMSpacing.md) {
-            // Único uso de `jkAccent` fora de CTA (01-UI-SPEC.md § Color): "the invite-code
+        VStack(spacing: MDSpacing.s16) {
+            // Único uso da cor de destaque fora de CTA (01-UI-SPEC.md § Color): "the invite-code
             // characters themselves (emphasis text)".
             Text(invite.code)
-                .font(FMTypography.display)
-                .foregroundStyle(FMColor.jkAccent)
+                .mdTypography(.displaySmall)
+                .foregroundStyle(.md(.primary))
                 .tracking(4)
 
             Text(FMCopy.inviteSheetExpiresLabel(invite.expiresAt))
-                .font(FMTypography.label)
-                .foregroundStyle(.secondary)
+                .mdTypography(.bodyMedium)
+                .foregroundStyle(.md(.onSurfaceVariant))
 
             if let url = URL(string: invite.url) {
                 ShareLink(item: url) {
-                    Label(FMCopy.inviteSheetShareCTA, systemImage: "square.and.arrow.up")
+                    MDButtonLabel(title: FMCopy.inviteSheetShareCTA, systemImage: "square.and.arrow.up")
                 }
-                .buttonStyle(.jkPrimary)
+                .buttonStyle(.md(.filled, fullWidth: true))
             }
         }
         .frame(maxWidth: .infinity)
     }
 
     private func errorContent(message: String) -> some View {
-        VStack(spacing: FMSpacing.sm) {
+        VStack(spacing: MDSpacing.s8) {
             Text(message)
-                .font(FMTypography.label)
-                .foregroundStyle(FMColor.jkDestructive)
+                .mdTypography(.bodyMedium)
+                .foregroundStyle(.md(.error))
 
             Button(FMCopy.retryButtonLabel) {
                 Task { await viewModel.loadOrCreateInvite() }
             }
-            .font(FMTypography.body)
+            .buttonStyle(.md(.text))
         }
         .frame(maxWidth: .infinity)
     }
