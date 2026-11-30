@@ -113,7 +113,7 @@ struct LoginView: View {
         } label: {
             if viewModel.isInProgress(.google) {
                 ProgressView()
-                    .progressViewStyle(.mdCircular(indicator: FMProgressRoles.onAccentButton.indicator))
+                    .progressViewStyle(.mdCircular(indicator: FMProgressRoles.onAccentButton))
             } else {
                 Text(FMCopy.loginContinueWithGoogle)
             }
@@ -128,7 +128,7 @@ struct LoginView: View {
         } label: {
             if viewModel.isInProgress(.microsoft) {
                 ProgressView()
-                    .progressViewStyle(.mdCircular(indicator: FMProgressRoles.onAccentButton.indicator))
+                    .progressViewStyle(.mdCircular(indicator: FMProgressRoles.onAccentButton))
             } else {
                 Text(FMCopy.loginContinueWithMicrosoft)
             }

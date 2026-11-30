@@ -22,8 +22,19 @@ final class FMProgressRolesTests: XCTestCase {
         assertContrast(FMProgressRoles.onPhotoDisc.indicator, on: FMProgressRoles.onPhotoDisc.background, "disco sobre foto")
     }
 
-    func testAccentButtonIndicatorContrastsWithButtonInEveryScheme() {
-        assertContrast(FMProgressRoles.onAccentButton.indicator, on: FMProgressRoles.onAccentButton.background, "botão de cor cheia")
+    /// O fundo real dos botões Google e Microsoft é `Color.accentColor`, que não segue o tema: no
+    /// iOS é o azul do sistema (#007AFF no claro, #0A84FF no escuro). No Mac é a cor escolhida nos
+    /// Ajustes, que o teste não enxerga (limitação registrada em `FMProgressRoles`).
+    func testAccentButtonIndicatorContrastsWithSystemBlueOnIOS() {
+        let systemBlue: [(dark: Bool, hex: UInt32)] = [(false, 0x007AFF), (true, 0x0A84FF)]
+        for theme in [MDTheme.blue, MDTheme.pink] {
+            for (dark, hex) in systemBlue {
+                let scheme = MDColorScheme.resolve(theme: theme, dark: dark, highContrast: false)
+                XCTAssertGreaterThanOrEqual(
+                    MDContrast.ratio(scheme[FMProgressRoles.onAccentButton], hex), MDContrast.controlOutlineMinimum,
+                    "botão de cor cheia, escuro: \(dark)")
+            }
+        }
     }
 
     func testAppleButtonIndicatorContrastsWithBlackAndWhiteButton() {
