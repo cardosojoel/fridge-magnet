@@ -1,4 +1,5 @@
 import FridgeMagnetShared
+import MaterialDesign
 import SwiftUI
 
 /// `PhotoDownloadDTO` já carrega `id: UUID` (a própria foto) — conformidade aditiva, só do
@@ -12,7 +13,7 @@ extension PhotoDownloadDTO: Identifiable {}
 /// comportamento.
 extension RecadoDTO: Identifiable {}
 
-/// Um recado do feed, envolto em `FMCard` (01-UI-SPEC.md § Native Materials).
+/// Um recado do feed, envolto em `MDCard` (01-UI-SPEC.md § Native Materials).
 ///
 /// Composição completa (planos 02-05/02-06/02-07/02-12), nesta ordem — a ordem é contrato do
 /// `02-UI-SPEC.md` § Native Materials, não preferência: selo de fixado (quando fixado, D-14),
@@ -59,9 +60,15 @@ struct RecadoCard: View {
     @State private var isDeleteConfirmationPresented = false
     @State private var isArchiveConfirmationPresented = false
 
+    /// Variante do cartão do recado: preenchido, opaco, sem sombra.
+    static let cardVariant: MDCardVariant = .filled
+    /// Quanto a foto sangra para fora do conteúdo até a borda do cartão: o recuo interno do
+    /// próprio cartão, para a imagem tocar a borda em cima e nas laterais.
+    static let photoBleed: CGFloat = MDCardMetrics.padding
+
     var body: some View {
-        FMCard {
-            VStack(alignment: .leading, spacing: FMSpacing.sm) {
+        MDCard(Self.cardVariant) {
+            VStack(alignment: .leading, spacing: MDSpacing.s8) {
                 // Selo de fixado acima do cabeçalho do autor (D-14) — só quando o instante
                 // de fixação existe; sem fixação, nada é desenhado (convenção de silêncio
                 // na ausência, mesma das fotos e das menções).
@@ -88,11 +95,11 @@ struct RecadoCard: View {
                 locationSection
 
                 reactionSection
-                    .padding(.top, FMSpacing.md)
+                    .padding(.top, MDSpacing.s16)
 
                 if recado.commentCount > 0 {
                     commentSummarySection
-                        .padding(.top, FMSpacing.sm)
+                        .padding(.top, MDSpacing.s8)
                 }
             }
         }
@@ -140,13 +147,13 @@ struct RecadoCard: View {
         if let eventAt = recado.eventAt,
            let offsetSeconds = recado.remindOffsetSeconds,
            let offset = ReminderOffset(rawValue: offsetSeconds) {
-            HStack(alignment: .firstTextBaseline, spacing: FMSpacing.xs) {
+            HStack(alignment: .firstTextBaseline, spacing: MDSpacing.s4) {
                 Image(systemName: "bell.fill")
                 Text(FMCopy.muralRecadoEventRow(eventAt: eventAt, offset: offset))
                     .lineLimit(2)
             }
-            .font(FMTypography.label)
-            .foregroundStyle(.secondary)
+            .mdTypography(.bodyMedium)
+            .foregroundStyle(.md(.onSurfaceVariant))
         }
     }
 
@@ -160,14 +167,14 @@ struct RecadoCard: View {
     @ViewBuilder
     private var locationSection: some View {
         if let location = recado.location {
-            VStack(alignment: .leading, spacing: FMSpacing.xs) {
-                HStack(alignment: .firstTextBaseline, spacing: FMSpacing.xs) {
+            VStack(alignment: .leading, spacing: MDSpacing.s4) {
+                HStack(alignment: .firstTextBaseline, spacing: MDSpacing.s4) {
                     Image(systemName: "mappin.circle.fill")
                     Text(location.text)
                         .lineLimit(2)
                 }
-                .font(FMTypography.label)
-                .foregroundStyle(.secondary)
+                .mdTypography(.bodyMedium)
+                .foregroundStyle(.md(.onSurfaceVariant))
 
                 FMLocationPreview(lat: location.lat, lng: location.lng)
             }
@@ -178,13 +185,13 @@ struct RecadoCard: View {
     /// específico falhou — nunca navega, nunca esvazia a lista (mesmo comportamento do
     /// detalhe).
     private var reactionSection: some View {
-        VStack(alignment: .leading, spacing: FMSpacing.xs) {
+        VStack(alignment: .leading, spacing: MDSpacing.s4) {
             FMReactionBar(reactions: recado.reactions, myReaction: recado.myReaction, onTap: onReact)
 
             if let inlineErrorMessage {
                 Text(inlineErrorMessage)
-                    .font(FMTypography.label)
-                    .foregroundStyle(FMColor.jkDestructive)
+                    .mdTypography(.bodyMedium)
+                    .foregroundStyle(.md(.error))
             }
         }
     }
@@ -197,29 +204,29 @@ struct RecadoCard: View {
         Button {
             onOpenDetail()
         } label: {
-            VStack(alignment: .leading, spacing: FMSpacing.xs) {
+            VStack(alignment: .leading, spacing: MDSpacing.s4) {
                 ForEach(recado.latestComments.prefix(2), id: \.id) { comment in
                     FMCommentRow(comment: comment)
                 }
 
                 if recado.commentCount >= 3 {
-                    HStack(spacing: FMSpacing.xs) {
+                    HStack(spacing: MDSpacing.s4) {
                         Image(systemName: "bubble.right")
                         Text(FMCopy.muralFeedCommentCountLink(recado.commentCount))
                     }
-                    .font(FMTypography.label)
-                    .foregroundStyle(FMColor.jkAccent)
+                    .mdTypography(.bodyMedium)
+                    .foregroundStyle(.md(.primary))
                 }
             }
         }
         .buttonStyle(.plain)
     }
 
-    /// Carrossel de foto, borda a borda dentro do `FMCard` — cantos superiores herdam o raio
-    /// de `FMLayout.cardShape`, inferiores retos onde o texto continua abaixo (02-UI-SPEC.md
-    /// § Native Materials). Compensa o `padding(FMSpacing.md)` interno do `FMCard` com padding
-    /// negativo nos três lados que tocam a borda superior/laterais, para a imagem chegar até
-    /// a borda do cartão. `AsyncImage` com `jkShimmerPlaceholder` enquanto carrega — uma
+    /// Carrossel de foto, borda a borda dentro do `MDCard` — cantos superiores herdam o raio
+    /// do cartão (`MDCardMetrics.corner`), inferiores retos onde o texto continua abaixo
+    /// (02-UI-SPEC.md § Native Materials). Compensa o recuo interno do `MDCard` com padding
+    /// negativo (`photoBleed`) nos três lados que tocam a borda superior/laterais, para a
+    /// imagem chegar até a borda do cartão. `AsyncImage` com `FMPhotoPlaceholder` enquanto carrega — uma
     /// única foto não mostra pontos de página (o carrossel só desenha o indicador com 2+
     /// itens).
     /// Data de captura por id de foto (D-11, plano 02-09): o carrossel renderiza a lista de
@@ -238,7 +245,7 @@ struct RecadoCard: View {
                 case .success(let image):
                     image.resizable().scaledToFill()
                 case .empty:
-                    Color.clear.jkShimmerPlaceholder(isActive: true)
+                    FMPhotoPlaceholder()
                 case .failure:
                     Color.clear
                 @unknown default:
@@ -246,38 +253,32 @@ struct RecadoCard: View {
                 }
             }
             .clipped()
-            // Canto inferior ESQUERDO com recuo de FMSpacing.sm — o centro inferior é dos
+            // Canto inferior ESQUERDO com recuo de MDSpacing.s8 — o centro inferior é dos
             // pontos de página do carrossel; o componente decide sozinho se aparece (só
             // quando o dia de captura difere do dia do post, D-11).
             .overlay(alignment: .bottomLeading) {
                 if let capturedAt = capturedAtByPhotoID[photo.id] {
                     FMPhotoDateBadge(capturedAt: capturedAt, postedAt: recado.createdAt)
-                        .padding(FMSpacing.sm)
+                        .padding(MDSpacing.s8)
                 }
             }
         }
         .aspectRatio(1, contentMode: .fit)
-        .clipShape(
-            .rect(
-                topLeadingRadius: FMLayout.cardCornerRadius,
-                bottomLeadingRadius: 0,
-                bottomTrailingRadius: 0,
-                topTrailingRadius: FMLayout.cardCornerRadius
-            )
-        )
-        .padding(.top, -FMSpacing.md)
-        .padding(.horizontal, -FMSpacing.md)
+        .clipShape(MDRoundedShape(MDCardMetrics.corner, edges: .top))
+        .padding(.top, -Self.photoBleed)
+        .padding(.horizontal, -Self.photoBleed)
     }
 
     private var header: some View {
         HStack(alignment: .firstTextBaseline) {
             Text(recado.authorDisplayName ?? FMCopy.householdUnnamedMember)
-                .font(FMTypography.body.weight(.semibold))
+                .mdTypography(.titleMedium)
+                .foregroundStyle(.md(.onSurface))
                 .lineLimit(1)
 
             Text(recado.createdAt, style: .relative)
-                .font(FMTypography.label)
-                .foregroundStyle(.secondary)
+                .mdTypography(.bodyMedium)
+                .foregroundStyle(.md(.onSurfaceVariant))
 
             Spacer()
 
@@ -340,23 +341,24 @@ struct RecadoCard: View {
             }
         } label: {
             Image(systemName: "ellipsis")
-                .frame(minWidth: FMLayout.minTapTarget, minHeight: FMLayout.minTapTarget)
-                .contentShape(Rectangle())
+                .foregroundStyle(.md(.onSurfaceVariant))
+                .frame(width: MDIconButtonMetrics.containerSize, height: MDIconButtonMetrics.containerSize)
+                .mdTouchTarget()
         }
     }
 
     private func recadoText(_ text: String) -> some View {
-        VStack(alignment: .leading, spacing: FMSpacing.xs) {
+        VStack(alignment: .leading, spacing: MDSpacing.s4) {
             Text(text)
-                .font(FMTypography.body)
+                .mdTypography(.bodyLarge)
+                .foregroundStyle(.md(.onSurface))
                 .lineLimit(isTextExpanded ? nil : 5)
 
             if !isTextExpanded, isLikelyTruncated(text) {
                 Button(FMCopy.muralRecadoExpandText) {
                     isTextExpanded = true
                 }
-                .font(FMTypography.label)
-                .foregroundStyle(FMColor.jkAccent)
+                .buttonStyle(.md(.text))
             }
         }
     }

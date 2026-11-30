@@ -1,4 +1,5 @@
 import FridgeMagnetShared
+import MaterialDesign
 import SwiftUI
 
 /// Feed do mural (MURAL-05) — os seis estados de lista do `02-UI-SPEC.md`: carregando
@@ -18,6 +19,8 @@ struct MuralFeedView: View {
     /// (`RecadoCard.swift`). Ao fechar, `viewModel.reloadFromTop()` roda pra contagem de
     /// comentários e resumo de reação do cartão refletirem o que foi feito no detalhe.
     @State private var selectedRecado: RecadoDTO?
+    /// Há conteúdo rolado por baixo da barra superior (acende a sombra de "rolado" do Material).
+    @State private var isScrolled = false
     /// Só a ação "Apagar" do menu de overflow passa por aqui — `MuralFeedViewModel` não
     /// expõe um método de apagar (fora do `<files>` da Task 3 do plano, que não volta a
     /// tocar `MuralFeedViewModel.swift`), então a chamada mora nesta view, sempre seguida de
@@ -29,10 +32,11 @@ struct MuralFeedView: View {
     /// também.
     private let reminderScheduler = RecadoReminderScheduler()
 
+    /// Atalho do botão de criar recado no Mac (Command + N).
+    static let composeShortcutKey: KeyEquivalent = "n"
+
     var body: some View {
         List {
-            titleRow
-
             switch viewModel.state {
             case .loading:
                 loadingSkeleton
@@ -55,14 +59,18 @@ struct MuralFeedView: View {
         // rede de segurança, e desfazer seria um desarquivamento no cliente, que D-15
         // reserva ao admin.
         .animation(.default, value: viewModel.items.count + viewModel.pinnedItems.count)
-        .jkGlassBackground()
+        .safeAreaInset(edge: .top, spacing: 0) {
+            MDTopAppBar(title: FMCopy.muralFeedTitle, isScrolled: isScrolled)
+        }
+        .fmTracksTopBarScroll($isScrolled)
+        .mdBackground()
         .task {
             await viewModel.load()
         }
         .refreshable {
             await viewModel.reloadFromTop()
         }
-        .overlay(alignment: .bottomTrailing) {
+        .mdFloatingActionButton {
             composeFAB
         }
         // Apresentação do compose por plataforma (D-13, plano 02-13): tela cheia no iOS; no
@@ -124,38 +132,28 @@ struct MuralFeedView: View {
         }
     }
 
-    /// "Mural" — papel de `Heading` na tabela de Tipografia do `02-UI-SPEC.md` (título de
-    /// tela), não `Display` (reservado para hero moments, que esta tela não tem).
-    private var titleRow: some View {
-        Text(FMCopy.muralFeedTitle)
-            .font(FMTypography.heading)
-            .plainRow()
-    }
-
-    /// 3 `FMCard` vazios com o esqueleto de carregamento (`02-UI-SPEC.md` "loading | feed").
+    /// Cartões de esqueleto de carregamento (`02-UI-SPEC.md` "loading | feed").
     private var loadingSkeleton: some View {
-        ForEach(0..<3, id: \.self) { _ in
-            FMCard {
-                Color.clear.frame(height: FMLayout.memberRowMinHeight)
-            }
-            .jkShimmerPlaceholder(isActive: true)
-            .plainRow()
+        ForEach(0..<FMSkeleton.rowCount, id: \.self) { _ in
+            FMSkeletonCard(height: FMSkeleton.feedCardHeight)
+                .plainRow()
         }
     }
 
-    /// `02-UI-SPEC.md` "empty | feed" — heading + corpo, `FMSpacing.xxl` acima. Idêntico em
+    /// `02-UI-SPEC.md` "empty | feed" — título + corpo, `MDSpacing.s48` acima. Idêntico em
     /// qualquer contagem que chegue a zero, seja carga inicial ou depois de apagar o último
     /// recado.
     private var emptyState: some View {
-        VStack(spacing: FMSpacing.sm) {
+        VStack(spacing: MDSpacing.s8) {
             Text(FMCopy.muralFeedEmptyHeading)
-                .font(FMTypography.heading)
+                .mdTypography(.titleLarge)
+                .foregroundStyle(.md(.onSurface))
             Text(FMCopy.muralFeedEmptyBody)
-                .font(FMTypography.label)
-                .foregroundStyle(.secondary)
+                .mdTypography(.bodyMedium)
+                .foregroundStyle(.md(.onSurfaceVariant))
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, FMSpacing.xxl)
+        .padding(.top, MDSpacing.s48)
         .plainRow()
     }
 
@@ -223,14 +221,14 @@ struct MuralFeedView: View {
                 .frame(maxWidth: .infinity)
                 .plainRow()
         case .failed(let message):
-            VStack(spacing: FMSpacing.sm) {
+            VStack(spacing: MDSpacing.s8) {
                 Text(message)
-                    .font(FMTypography.label)
-                    .foregroundStyle(FMColor.jkDestructive)
+                    .mdTypography(.bodyMedium)
+                    .foregroundStyle(.md(.error))
                 Button(FMCopy.retryButtonLabel) {
                     Task { await viewModel.retryNextPage() }
                 }
-                .font(FMTypography.body)
+                .buttonStyle(.md(.text))
             }
             .frame(maxWidth: .infinity)
             .plainRow()
@@ -248,31 +246,25 @@ struct MuralFeedView: View {
             loadedContent(items: lastGood)
         }
 
-        VStack(spacing: FMSpacing.sm) {
+        VStack(spacing: MDSpacing.s8) {
             Text(message)
-                .font(FMTypography.label)
-                .foregroundStyle(FMColor.jkDestructive)
+                .mdTypography(.bodyMedium)
+                .foregroundStyle(.md(.error))
             Button(FMCopy.retryButtonLabel) {
                 Task { await viewModel.load() }
             }
-            .font(FMTypography.body)
+            .buttonStyle(.md(.text))
         }
         .frame(maxWidth: .infinity)
         .plainRow()
     }
 
     private var composeFAB: some View {
-        Button {
+        MDFAB(systemImage: "plus", accessibilityLabel: FMCopy.muralComposeAccessibilityLabel) {
             editingRecado = nil
             isComposePresented = true
-        } label: {
-            Image(systemName: "plus.circle.fill")
-                .resizable()
-                .frame(width: FMLayout.minTapTarget, height: FMLayout.minTapTarget)
-                .foregroundStyle(FMColor.jkAccent)
         }
-        .accessibilityLabel(FMCopy.muralComposeAccessibilityLabel)
-        .padding(FMSpacing.lg)
+        .keyboardShortcut(Self.composeShortcutKey, modifiers: .command)
     }
 
     private func handleDelete(_ recado: RecadoDTO) {
