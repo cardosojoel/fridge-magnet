@@ -39,6 +39,12 @@ private final class FakeNotificationCenter: LocalNotificationScheduling {
     func readAuthorizationStatus() async -> UNAuthorizationStatus {
         authorizationStatus
     }
+
+    private(set) var clearDeliveredCount = 0
+
+    func clearDelivered() {
+        clearDeliveredCount += 1
+    }
 }
 
 /// Pedinte de autorização falso — conta chamadas, resultado programável. Nenhum teste
@@ -492,4 +498,24 @@ final class RecadoReminderSchedulerTests: XCTestCase {
     // barulhenta que uma asserção. Os dois casos acima cobrem o que é do app (o nível pedido nos
     // dois caminhos de conteúdo); persistência do banner e travessia do modo Foco só são
     // observáveis a olho nu (WINDOWS.md item 15).
+
+    func testClearAccountNotificationsRemovesEveryRecadoReminderAndDeliveredNotifications() async {
+        let center = FakeNotificationCenter()
+        let requester = FakeReminderAuthorizationRequester()
+        let scheduled = RecadoReminderScheduler.requestIdentifier(for: UUID())
+        let snoozed = RecadoReminderScheduler.requestIdentifier(for: UUID())
+        center.pendingRequests = [
+            pendingCalendarRequest(identifier: scheduled, fireDate: now.addingTimeInterval(3600)),
+            pendingSnoozedRequest(identifier: snoozed),
+            UNNotificationRequest(identifier: "outro-aviso", content: UNMutableNotificationContent(), trigger: nil),
+        ]
+        let scheduler = makeScheduler(center: center, requester: requester)
+
+        await scheduler.clearAccountNotifications()
+
+        XCTAssertEqual(Set(center.removedIdentifiers), [scheduled, snoozed], "lembrete agendado e adiado saem")
+        XCTAssertEqual(center.pendingRequests.map(\.identifier), ["outro-aviso"], "o que não é lembrete de recado fica")
+        XCTAssertEqual(center.clearDeliveredCount, 1, "a Central de Notificações é limpa")
+        XCTAssertEqual(requester.requestCount, 0, "limpar nunca pede permissão")
+    }
 }

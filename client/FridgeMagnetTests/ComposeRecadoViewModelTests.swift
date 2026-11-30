@@ -1132,4 +1132,8 @@ private final class ComposeFakeNotificationCenter: LocalNotificationScheduling {
     func readAuthorizationStatus() async -> UNAuthorizationStatus {
         status
     }
+
+    func clearDelivered() {
+        XCTFail("o compose nunca limpa notificações entregues")
+    }
 }

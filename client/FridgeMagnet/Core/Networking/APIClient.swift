@@ -457,12 +457,13 @@ actor APIClient {
         return try Self.decode([RecadoDTO].self, from: data)
     }
 
-    /// `POST /api/v1/auth/logout` — D-11: o logout do servidor é o que vale. Sempre apaga o
-    /// Keychain local, mesmo que a chamada de rede falhe (o dispositivo não deve continuar
-    /// achando que está logado só porque a rede caiu no momento do logout).
-    func logout() async {
+    /// `POST /api/v1/auth/logout` — D-11: o logout do servidor é o que vale. Leva o token de
+    /// push deste aparelho, quando há um, para o servidor parar de mandar avisos da conta que
+    /// saiu. Sempre apaga o Keychain local, mesmo que a chamada de rede falhe (o dispositivo
+    /// não deve continuar achando que está logado só porque a rede caiu no momento do logout).
+    func logout(apnsToken: String? = nil) async {
         guard let pair = KeychainTokenStore.read() else { return }
-        let body = try? Self.encoder.encode(LogoutRequest(refreshToken: pair.refreshToken))
+        let body = try? Self.encoder.encode(LogoutRequest(refreshToken: pair.refreshToken, apnsToken: apnsToken))
         _ = try? await send(path: "api/v1/auth/logout", method: "POST", body: body, requiresAuth: false)
         KeychainTokenStore.delete()
     }

@@ -25,6 +25,7 @@ protocol LocalNotificationScheduling {
     func removePending(identifiers: [String])
     func replaceCategories(_ categories: Set<UNNotificationCategory>)
     func readAuthorizationStatus() async -> UNAuthorizationStatus
+    func clearDelivered()
 }
 
 /// Encaminhamento do centro real para o protocolo — cada operação mapeia para a API
@@ -50,6 +51,10 @@ extension UNUserNotificationCenter: LocalNotificationScheduling {
 
     func readAuthorizationStatus() async -> UNAuthorizationStatus {
         await notificationSettings().authorizationStatus
+    }
+
+    func clearDelivered() {
+        removeAllDeliveredNotifications()
     }
 }
 
@@ -99,6 +104,16 @@ final class NotificationAuthorizationGatewayRequester: ReminderAuthorizationRequ
         await NotificationAuthorizationGateway.requestAuthorization()
     }
 }
+
+/// O que a sessão pede quando a conta deixa de valer neste aparelho (saiu, venceu, ou o
+/// servidor confirmou que não há mais casa): nenhum lembrete de recado daquela conta pode
+/// continuar tocando aqui, nem ficar na Central de Notificações.
+@MainActor
+protocol AccountNotificationClearing: AnyObject {
+    func clearAccountNotifications() async
+}
+
+extension RecadoReminderScheduler: AccountNotificationClearing {}
 
 /// Agendador de lembrete local de recado (D-16, plano 02-15) — cada aparelho da casa
 /// agenda sozinho a notificação local ao ver o recado no mural, incluindo o do autor.
@@ -296,6 +311,25 @@ final class RecadoReminderScheduler {
     /// outros aparelhos, pela reconciliação do recado que voltou sem lembrete.
     func cancelReminder(recadoID: UUID) {
         center.removePending(identifiers: [Self.requestIdentifier(for: recadoID)])
+    }
+
+    // MARK: - Fim da conta neste aparelho
+
+    /// Tira todo lembrete de recado pendente (agendado ou adiado, mesmo identificador) e
+    /// limpa as notificações já entregues. Nunca pede permissão.
+    func clearAccountNotifications() async {
+        let reminderIDs = await center.listPendingRequests()
+            .map(\.identifier)
+            .filter { Self.isReminderIdentifier($0) }
+        if !reminderIDs.isEmpty {
+            center.removePending(identifiers: reminderIDs)
+        }
+        center.clearDelivered()
+    }
+
+    /// Reconhece o identificador montado por `requestIdentifier(for:)`.
+    nonisolated static func isReminderIdentifier(_ identifier: String) -> Bool {
+        identifier.hasPrefix("recado-") && identifier.hasSuffix("-reminder")
     }
 
     // MARK: - Resposta de ação (adiar)

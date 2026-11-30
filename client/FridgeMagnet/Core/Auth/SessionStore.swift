@@ -14,9 +14,11 @@ final class SessionStore {
     private(set) var household: HouseholdDTO?
 
     private let apiClient: APIClient
+    private let notificationClearer: any AccountNotificationClearing
 
-    init(apiClient: APIClient = APIClient()) {
+    init(apiClient: APIClient = APIClient(), notificationClearer: (any AccountNotificationClearing)? = nil) {
         self.apiClient = apiClient
+        self.notificationClearer = notificationClearer ?? RecadoReminderScheduler()
         let client = apiClient
         // O closure registrado em `APIClient` (um `actor`) vive tanto quanto ele — precisa
         // capturar `self` fraco para não criar um ciclo de retenção com `SessionStore`, que
@@ -54,19 +56,23 @@ final class SessionStore {
         await resolveHouseholdState(fallbackHadHousehold: response.household != nil)
     }
 
-    /// D-11: o servidor decide o logout. Localmente só refletimos o resultado.
+    /// D-11: o servidor decide o logout. Leva o token de push deste aparelho para o servidor
+    /// parar de mandar avisos para cá, quando o aparelho conhece um.
     func signOut() async {
-        await apiClient.logout()
+        await apiClient.logout(apnsToken: PushDeviceTokenStore.read())
         await handleSessionExpired()
     }
 
     /// Sinalizado por `APIClient` quando uma renovação de 401 falha (refresh ausente,
     /// expirado ou revogado) — a única forma de `.signedOut` acontecer depois do app já ter
-    /// mostrado uma tela autenticada.
+    /// mostrado uma tela autenticada — e chamado por `signOut()`. A conta deixou de valer
+    /// aqui: some também tudo o que ela tinha na Central de Notificações e nos lembretes
+    /// pendentes.
     func handleSessionExpired() async {
         currentUser = nil
         household = nil
         state = .signedOut
+        await notificationClearer.clearAccountNotifications()
     }
 
     /// Chamado por `HouseholdViewModel.leaveHousehold()` depois que o servidor confirma a
@@ -84,8 +90,12 @@ final class SessionStore {
                 self.household = household
                 state = .inHousehold
             } else {
+                // O servidor confirmou que não há casa (saiu ou foi removido): os lembretes
+                // da casa antiga não podem continuar tocando. O ramo de falha de rede abaixo
+                // NÃO limpa — sem rede não é prova de nada.
                 self.household = nil
                 state = .needsHousehold
+                await notificationClearer.clearAccountNotifications()
             }
         } catch APIClientError.sessionExpired {
             // Já tratado por `handleSessionExpired()`, chamado de dentro de `APIClient`

@@ -267,7 +267,7 @@ final class PushRegistrationServiceTests: XCTestCase {
         KeychainTokenStore.save(TokenPair(accessToken: "access", refreshToken: "refresh"))
         let transport = PushTestTransport(acceptedAccessToken: "access", refreshedAccessToken: "access")
         let (service, client, _, _) = makeService(transport: transport)
-        let sessionStore = SessionStore(apiClient: client)
+        let sessionStore = SessionStore(apiClient: client, notificationClearer: FakeAccountNotificationClearer())
         await sessionStore.hydrate()
         XCTAssertEqual(sessionStore.state, .inHousehold)
 

@@ -91,7 +91,7 @@ final class HouseholdViewModelTests: XCTestCase {
             household: .household(household), members: .members([me, other]), deleteMembership: .noContent
         )
         let client = APIClient(transport: transport, baseURL: url())
-        let sessionStore = SessionStore(apiClient: client)
+        let sessionStore = SessionStore(apiClient: client, notificationClearer: FakeAccountNotificationClearer())
         let sut = HouseholdViewModel(apiClient: client, sessionStore: sessionStore)
         await sut.load()
 
@@ -108,7 +108,7 @@ final class HouseholdViewModelTests: XCTestCase {
             household: .household(household), members: .members([me, other]), deleteMembership: .noContent
         )
         let client = APIClient(transport: transport, baseURL: url())
-        let sessionStore = SessionStore(apiClient: client)
+        let sessionStore = SessionStore(apiClient: client, notificationClearer: FakeAccountNotificationClearer())
         let sut = HouseholdViewModel(apiClient: client, sessionStore: sessionStore)
         await sut.load()
 
@@ -127,7 +127,8 @@ final class HouseholdViewModelTests: XCTestCase {
             household: .household(household), members: .members([admin, me]), deleteMembership: .noContent
         )
         let client = APIClient(transport: transport, baseURL: url())
-        let sessionStore = SessionStore(apiClient: client)
+        let clearer = FakeAccountNotificationClearer()
+        let sessionStore = SessionStore(apiClient: client, notificationClearer: clearer)
         let sut = HouseholdViewModel(apiClient: client, sessionStore: sessionStore)
         await sut.load()
 
@@ -141,6 +142,7 @@ final class HouseholdViewModelTests: XCTestCase {
         XCTAssertNil(sessionStore.household, "sucesso na saída limpa a casa em cache no SessionStore")
         XCTAssertEqual(sessionStore.state, .needsHousehold, "RootView reage voltando para o gate de criar-ou-entrar (D-02)")
         XCTAssertNil(sut.actionErrorMessage)
+        XCTAssertEqual(clearer.clearCount, 1, "a saída confirmada pelo servidor limpa os lembretes da casa")
     }
 
     // MARK: lastAdmin — mensagem inline, lista intacta
@@ -155,7 +157,7 @@ final class HouseholdViewModelTests: XCTestCase {
             deleteMembership: .apiError(.lastAdmin, status: 409)
         )
         let client = APIClient(transport: transport, baseURL: url())
-        let sessionStore = SessionStore(apiClient: client)
+        let sessionStore = SessionStore(apiClient: client, notificationClearer: FakeAccountNotificationClearer())
         // Popula sessionStore.household/state antes do teste, como o RootView real já teria
         // feito ao chegar nesta tela — sem isso, `household` começaria `nil` de qualquer
         // forma (sucesso ou falha), e a asserção abaixo não provaria nada.

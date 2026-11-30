@@ -411,6 +411,8 @@ private final class MuralFeedFakeNotificationCenter: LocalNotificationScheduling
     func readAuthorizationStatus() async -> UNAuthorizationStatus {
         .authorized
     }
+
+    func clearDelivered() {}
 }
 
 @MainActor
