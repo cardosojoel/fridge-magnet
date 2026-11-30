@@ -108,8 +108,9 @@ final class SessionStore {
     }
 
     /// Chamado por `HouseholdViewModel.leaveHousehold(confirmingDeletionOf:)` quando o servidor
-    /// responde 403 à saída (a casa já não existe para esta pessoa) — reconfirma o estado da casa no mesmo caminho que `hydrate()`/`signIn()`
-    /// usam (`GET /households/current`, agora sem casa) e deriva `.needsHousehold` a partir
+    /// responde 403 à saída (a casa já não existe para esta pessoa) — reconfirma o estado da
+    /// casa no mesmo caminho que `hydrate()`/`signIn()` usam (`GET /households/current`,
+    /// agora sem casa) e deriva `.needsHousehold` a partir
     /// disso. Sem navegação imperativa: `RootView` só reflete `state`, o mesmo estado
     /// derivado estabelecido no plano 01-07 (D-02).
     func refreshHouseholdState() async {

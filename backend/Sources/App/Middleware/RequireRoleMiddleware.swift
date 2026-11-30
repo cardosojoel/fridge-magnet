@@ -12,10 +12,12 @@ import Vapor
 /// convites; trocar o papel de um membro; remover um membro): `RequireRoleMiddleware([.admin])`.
 ///
 /// O papel que esta checagem vê foi lido no começo da transação, antes de qualquer trava da
-/// casa. Por isso `createInvite` não se apoia só nela: depois de pegar a trava, relê a
-/// filiação de quem pede como admin e responde 403 sem gravar se outro admin o removeu ou
-/// rebaixou enquanto ele esperava (A6). Papel que esta versão do servidor não conhece nunca
-/// chega aqui: o middleware de contexto já responde 500 para ele.
+/// casa. Por isso as rotas admin-only que gravam (`createInvite`, `revokeInvites`,
+/// `updateMemberRole` e `removeMember`) não se apoiam só nela: depois de pegar a trava, releem
+/// a filiação de quem pede como admin e respondem 403 sem gravar se outro admin o removeu ou
+/// rebaixou enquanto ele esperava (A6), ou se a casa foi apagada nesse meio tempo (A8). Papel
+/// que esta versão do servidor não conhece nunca chega aqui: o middleware de contexto já
+/// responde 500 para ele.
 struct RequireRoleMiddleware: AsyncMiddleware {
     let allowedRoles: Set<MemberRole>
 

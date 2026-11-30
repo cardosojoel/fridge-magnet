@@ -1,10 +1,11 @@
 import Foundation
 
-/// Contrato de cópia dos pushes de @menção do mural (D-05, D-09) — texto verbatim do
-/// `02-UI-SPEC.md` §Copywriting Contract ("Push — @mention in recado" / "Push — @mention in
-/// comment"). Este arquivo é a ÚNICA cópia destas strings no backend: nenhuma view do
-/// cliente as duplica, porque o corpo do push é renderizado pelo APNs na tela de bloqueio do
-/// aparelho, não pelo app.
+/// Cópia dos pushes de @menção do mural (D-05, D-09). O título segue o `02-UI-SPEC.md`
+/// §Copywriting Contract ("Push — @mention in recado" / "Push — @mention in comment"); os
+/// corpos não: o contrato previa um trecho do recado depois do nome do autor, e a decisão do
+/// Joel de 29/11/2026 (achado A15) tirou esse trecho. Este arquivo é a ÚNICA cópia destas
+/// strings, no backend e no cliente: nenhuma view do app as duplica, porque o push é
+/// renderizado pelo APNs na tela bloqueada do aparelho, não pelo app.
 enum MuralPushCopy {
     /// Título de todo push de @menção — recado ou comentário, mesmo texto nos dois casos.
     static let mentionTitle = "Você foi mencionado"

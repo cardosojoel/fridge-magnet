@@ -282,19 +282,6 @@ enum FMCopy {
     /// String com interpolação (linha "Feed card — comment-count link").
     static func muralFeedCommentCountLink(_ count: Int) -> String { "Ver todos os \(count) comentários" }
 
-    /// Título verbatim do push de @menção (linhas "Push — @mention in recado/comment") —
-    /// as duas linhas compartilham o mesmo título.
-    static let muralPushMentionTitle = "Você foi mencionado"
-    /// Corpo verbatim do push de @menção num recado (linha "Push — @mention in recado").
-    static func muralPushMentionInRecadoBody(autor: String, preview: String) -> String {
-        "\(autor) marcou você num recado: \"\(preview)\""
-    }
-    /// Corpo verbatim do push de @menção num comentário (linha "Push — @mention in
-    /// comment").
-    static func muralPushMentionInCommentBody(autor: String, preview: String) -> String {
-        "\(autor) marcou você num comentário: \"\(preview)\""
-    }
-
     // Fixar/arquivar (Adendo 2 do 02-UI-SPEC.md, D-14/D-15, plano 02-12) — mesma seção de
     // mural, mesma disciplina: toda string vem da tabela "Copywriting Contract — Addendum 2".
     // O botão de cancelar do diálogo de arquivar reusa `cancelButtonLabel` e o "Tentar de
@@ -388,9 +375,11 @@ enum FMCopy {
     }()
 
     // Lembrete de evento (Adendo 3 do 02-UI-SPEC.md, D-16, plano 02-15) — mesma seção de
-    // mural, mesma disciplina: toda string vem da tabela "Copywriting Contract — Addendum 3".
-    // Os identificadores de categoria/ação de notificação NÃO são cópia e vivem em
-    // `RecadoReminderScheduler`, nunca aqui.
+    // mural. As strings vêm da tabela "Copywriting Contract — Addendum 3", com uma exceção: o
+    // título da notificação deixou de levar o trecho do recado que o contrato previa (achado
+    // A15, decisão do Joel de 29/11/2026) e traz só o autor. Os identificadores de
+    // categoria/ação de notificação NÃO são cópia e vivem em `RecadoReminderScheduler`, nunca
+    // aqui.
 
     /// Título do lembrete: só o nome do autor, nunca um trecho do recado. O texto do recado
     /// não pode chegar à tela bloqueada (achado A15, decisão do Joel de 29/11/2026). Sem nome
