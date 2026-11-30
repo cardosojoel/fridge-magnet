@@ -136,6 +136,28 @@ final class DeviceTokenTests: XCTestCase {
         }
     }
 
+    private static func postMentionRecado(
+        app: Application,
+        bearer: String,
+        mentionedUserIDs: [UUID]
+    ) async throws -> HTTPStatus {
+        var capturedStatus: HTTPStatus = .internalServerError
+        try await app.testable().test(
+            .POST, "/api/v1/recados",
+            beforeRequest: { (req: inout XCTHTTPRequest) async throws in
+                req.headers.bearerAuthorization = BearerAuthorization(token: bearer)
+                try req.content.encode(
+                    CreateRecadoRequest(text: "Reunião da escola amanhã", mentionedUserIDs: mentionedUserIDs),
+                    as: .json
+                )
+            },
+            afterResponse: { (res: XCTHTTPResponse) async throws in
+                capturedStatus = res.status
+            }
+        )
+        return capturedStatus
+    }
+
     // MARK: POST /api/v1/devices — registro escopado no servidor (IDENT-05, IDENT-06)
 
     func testRegisterNewDeviceScopesToServerResolvedIdentityIgnoringBodyOverride() async throws {
@@ -571,6 +593,78 @@ final class DeviceTokenTests: XCTestCase {
                 return try row?.decode(column: "leftover", as: String?.self) ?? nil
             }
             XCTAssertEqual(leftover ?? "", "", "o ajuste da transferência não sobra ligado na transação")
+        }
+    }
+
+    func testDeviceReusedByAccountOfAnotherHouseholdStopsReceivingOldHouseholdMentions() async throws {
+        try await TestSupport.withApp { app in
+            let fakeClient = FakePushClient()
+            app.pushService = PushService(client: fakeClient)
+
+            let (householdA, membersA) = try await TestSupport.makeHouseholdWithMembers(app: app, count: 2)
+            let mentioner = membersA[0]
+            let ana = membersA[1]
+            let bruno = try await Self.makeUserAndToken(app: app, displayName: "Bruno")
+            let householdB = try await Self.postHousehold(app: app, bearer: bruno.token, name: "Casa B")
+            let token = "device-token-shared-ipad"
+
+            let anaRegister = try await Self.postDevice(
+                app: app, bearer: ana.token,
+                body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+            )
+            XCTAssertEqual(anaRegister.status, .created)
+
+            // Controle: antes da troca, a menção à Ana chega no aparelho.
+            let firstMention = try await Self.postMentionRecado(app: app, bearer: mentioner.token, mentionedUserIDs: [ana.userID])
+            XCTAssertEqual(firstMention, .created)
+            let sentBeforeAll = await fakeClient.sentNotifications
+            XCTAssertEqual(sentBeforeAll.filter { $0.token == token }.count, 1)
+
+            let brunoRegister = try await Self.postDevice(
+                app: app, bearer: bruno.token,
+                body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+            )
+            XCTAssertEqual(brunoRegister.status, .ok, "o aparelho passa para o Bruno, sem 409")
+
+            let fetched = try await Self.fetchDeviceTokenRow(app: app, householdID: householdB.id, apnsToken: token)
+            let row = try XCTUnwrap(fetched)
+            XCTAssertEqual(row.userID, bruno.id)
+            XCTAssertEqual(row.householdID, householdB.id)
+            let underA = try await Self.countDeviceTokenRows(app: app, householdID: householdA.id, apnsToken: token)
+            XCTAssertEqual(underA, 0)
+
+            let secondMention = try await Self.postMentionRecado(app: app, bearer: mentioner.token, mentionedUserIDs: [ana.userID])
+            XCTAssertEqual(secondMention, .created)
+            let sentAfterAll = await fakeClient.sentNotifications
+            XCTAssertEqual(
+                sentAfterAll.filter { $0.token == token }.count, 1,
+                "a menção à Ana não chega mais no aparelho que agora é do Bruno"
+            )
+        }
+    }
+
+    func testAccountWithoutHouseholdRegisteringKnownDeviceReleasesIt() async throws {
+        try await TestSupport.withApp { app in
+            let ana = try await Self.makeUserAndToken(app: app, displayName: "Ana")
+            let householdA = try await Self.postHousehold(app: app, bearer: ana.token, name: "Casa A")
+            let carla = try await Self.makeUserAndToken(app: app, displayName: "Carla")
+            let token = "device-token-no-household"
+            _ = try await Self.postDevice(
+                app: app, bearer: ana.token,
+                body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+            )
+
+            let carlaRegister = try await Self.postDevice(
+                app: app, bearer: carla.token,
+                body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+            )
+            XCTAssertEqual(carlaRegister.status, .forbidden)
+            XCTAssertEqual(carlaRegister.error?.code, .forbidden)
+
+            let underA = try await Self.countDeviceTokenRows(
+                app: app, householdID: householdA.id, userID: ana.id, apnsToken: token
+            )
+            XCTAssertEqual(underA, 0, "a conta anterior perde o aparelho mesmo quando a atual não tem casa")
         }
     }
 }
