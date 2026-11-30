@@ -1,4 +1,5 @@
 import SwiftUI
+import MaterialDesign
 
 /// Estado de navegação de nível superior do app inteiro.
 ///
@@ -38,6 +39,8 @@ struct RootView: View {
     /// (persistido, D-14) é o que impede o sheet de reabrir depois de concedido ou recusado —
     /// este `@State` só controla a apresentação da instância atual do app.
     @State private var isNotificationPrimerPresented = false
+    /// Tema escolhido neste aparelho (azul ou rosa); ausente até alguém escolher.
+    @AppStorage(FMThemePreference.storageKey) private var storedTheme: MDTheme?
 
     init(pushRegistrationService: PushRegistrationService = PushRegistrationService(apiClient: APIClient())) {
         _pushRegistrationService = State(initialValue: pushRegistrationService)
@@ -75,6 +78,11 @@ struct RootView: View {
         .sheet(isPresented: $isNotificationPrimerPresented) {
             NotificationPrimerView(pushRegistrationService: pushRegistrationService)
         }
+        // Por último: o primer (folha) e tudo o que as telas apresentam herdam tema, tinta e
+        // estilo de progresso.
+        .progressViewStyle(.mdCircular)
+        .mdBackground()
+        .mdTheme(FMThemePreference.resolvedTheme(storedTheme))
     }
 }
 

@@ -52,6 +52,12 @@ struct HouseholdView: View {
                     .plainRow()
             }
 
+            DeviceThemeRow().plainRow()
+
+            #if DEBUG
+            DebugCatalogRow().plainRow()
+            #endif
+
             // "Sair da casa" (01-UI-SPEC.md): linha destrutiva no rodapé, visível para
             // qualquer papel — não depende de `myRole`.
             Button(role: .destructive) {
