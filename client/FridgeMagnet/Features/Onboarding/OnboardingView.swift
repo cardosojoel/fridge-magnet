@@ -1,4 +1,5 @@
 import FridgeMagnetShared
+import MaterialDesign
 import SwiftUI
 
 /// Gate obrigatório de casa (D-02) — `RootView` só chega aqui em `.needsHousehold`, e este
@@ -10,7 +11,7 @@ import SwiftUI
 /// código guardado em `DeepLinkRouter` é consumido aqui assim que este gate aparece de
 /// verdade, nunca antes (D-02).
 struct OnboardingView: View {
-    private enum Mode: Hashable {
+    private enum Mode: Hashable, Sendable {
         case create
         case join
     }
@@ -22,13 +23,15 @@ struct OnboardingView: View {
     @State private var joinViewModel = JoinByCodeViewModel()
 
     var body: some View {
-        VStack(spacing: FMSpacing.lg) {
-            Picker("", selection: $mode) {
-                Text(FMCopy.onboardingToggleCreate).tag(Mode.create)
-                Text(FMCopy.onboardingToggleJoin).tag(Mode.join)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+        VStack(spacing: MDSpacing.s24) {
+            MDSegmentedButton(
+                selection: $mode,
+                segments: [
+                    MDSegment(.create, title: FMCopy.onboardingToggleCreate),
+                    MDSegment(.join, title: FMCopy.onboardingToggleJoin),
+                ],
+                accessibilityLabel: FMCopy.onboardingModeAccessibilityLabel
+            )
 
             switch mode {
             case .create:
@@ -39,8 +42,7 @@ struct OnboardingView: View {
 
             Spacer()
         }
-        .padding(FMSpacing.lg)
-        .jkGlassBackground()
+        .padding(MDSpacing.s24)
         .task {
             applyPendingDeepLinkIfNeeded()
         }
@@ -59,14 +61,18 @@ struct OnboardingView: View {
     }
 
     private var createHouseholdForm: some View {
-        FMCard {
-            VStack(alignment: .leading, spacing: FMSpacing.md) {
+        MDCard(.outlined) {
+            VStack(alignment: .leading, spacing: MDSpacing.s16) {
                 Text(FMCopy.onboardingCreateHeading)
-                    .font(FMTypography.heading)
+                    .mdTypography(.titleLarge)
+                    .foregroundStyle(.md(.onSurface))
 
-                TextField(FMCopy.onboardingHouseNamePlaceholder, text: $viewModel.houseName)
-                    .textFieldStyle(.roundedBorder)
-                    .disabled(viewModel.isSubmitting)
+                MDTextField(
+                    text: $viewModel.houseName,
+                    placeholder: "",
+                    label: FMCopy.onboardingHouseNamePlaceholder
+                )
+                .disabled(viewModel.isSubmitting)
 
                 genderPicker
                     .disabled(viewModel.isSubmitting)
@@ -78,14 +84,14 @@ struct OnboardingView: View {
                         .frame(maxWidth: .infinity)
                 } else if let errorMessage = viewModel.errorMessage {
                     Text(errorMessage)
-                        .font(FMTypography.label)
-                        .foregroundStyle(FMColor.jkDestructive)
+                        .mdTypography(.bodyMedium)
+                        .foregroundStyle(.md(.error))
                 }
 
                 Button(FMCopy.onboardingCreateCTA) {
                     submit()
                 }
-                .buttonStyle(.jkPrimary)
+                .buttonStyle(.md(.filled, fullWidth: true))
                 .disabled(!viewModel.canSubmitCreate)
             }
         }
