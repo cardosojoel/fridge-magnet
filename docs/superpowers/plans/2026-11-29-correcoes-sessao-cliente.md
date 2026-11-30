@@ -1594,3 +1594,32 @@ Nenhum item da crítica independente de 29/11/2026 ficou sem correção; todos f
 - **Keychain ilegível:** corrigido no plano (leitura com status, erro `sessionUnavailable` sem aviso), em vez de só registrado, porque é o próprio plano que passa a avisar no caminho sem sessão.
 - **Grupo de Keychain do MSAL e várias janelas no macOS:** só registrados (perguntas abertas 3 e 4), como a crítica pediu: são decisões do Joel.
 - **Prova de compilação na linha de base:** além dos avisos sabidos que a crítica sugeriu, o plano exige o `SwiftCompile` de cada arquivo da tarefa no log. Os avisos sabidos foram conferidos nos logs de build de macOS desta máquina (`SessionStore.swift:25:59` e `MicrosoftSignInService.swift:74:33`, 29/11/2026). Nos mesmos logs, `PushRegistrationService.swift` não tem aviso de captura fraca, porque a tarefa externa dele já captura `[weak self]` (`PushRegistrationService.swift:104`). Por isso a Task 1 não exige aviso sabido nos arquivos dela e usa o de `MicrosoftSignInService.swift` como prova extra.
+
+---
+
+## Nota da execução do plano de push e sessão
+
+Escrita em 30/11/2026, depois dos commits `888ca9a` e `3b1d8ea` do ramo `fix/review-critico-altos`, que corrigiram um achado da revisão final do plano `2026-11-29-correcoes-push-e-sessao.md`: com rede fraca, a renovação que já estava na rede gravava a sessão de volta depois de "Sair da conta". **A pergunta aberta 2 foi respondida: tratar** (decisão do orquestrador). Uma parte dela já está no código. O executor deste plano reaproveita o que segue e não cria uma segunda guarda.
+
+**O que já existe**
+
+- `KeychainTokenStore` (`client/FridgeMagnet/Core/Auth/KeychainTokenStore.swift`) tem uma trava única do processo, `private static let lock = Mutex(())`, do módulo `Synchronization` da biblioteca padrão. Toda operação pública passa por ela: `save`, `read` e `delete`, como antes, e mais três operações atômicas:
+  - `take() -> TokenPair?`: lê e apaga numa vez só (sair da conta);
+  - `replace(ifRefreshTokenIs:with:) -> Bool`: grava o par só se a sessão guardada ainda tiver aquele refresh token;
+  - `delete(ifRefreshTokenIs:) -> Bool`: apaga só nas mesmas condições.
+
+  O acesso direto ao Keychain fica em `unlockedSave`, `unlockedRead` e `unlockedDelete`, que são privados e só rodam com a trava tomada. A trava é síncrona e não tem espera dentro, por isso nada de outro ator (outra instância de `APIClient`, o `SessionStore` no ator principal) intercala entre comparar e gravar. Um ator global faria o mesmo, mas obrigaria a pôr `await` em toda leitura da sessão.
+- `APIClient.doRefresh` compara antes de gravar. A renovação guarda o par lido no começo (`current`). Na recusa, chama `delete(ifRefreshTokenIs: current.refreshToken)` e só chama `onSessionExpired` se apagou de fato. No 200, chama `replace(ifRefreshTokenIs: current.refreshToken, with: pair)`. Se a sessão mudou ou sumiu, o par novo é descartado, `onSessionEstablished` não é chamado, a requisição termina em `APIClientError.sessionExpired` e `revokeDiscardedSession(_:)` (privado) manda o par descartado para `POST /auth/logout`. O envio é em melhor esforço, sem token de push e sem ninguém esperar.
+- `APIClient.beginLogout(apnsToken:) -> Task<Void, Never>?` substituiu o antigo `logout` (o Mapa e a Task 1 deste plano ainda falam em `logout`). Ele usa `take()`.
+- `SessionStore` tem `private var sessionGeneration`, que muda em `signIn` (logo depois de `createSession`) e em `markSignedOut`. `resolveHouseholdState` só aplica o resultado se o contador ainda for o mesmo de quando a chamada saiu.
+- Testes: `client/FridgeMagnetTests/SessionRaceTests.swift` tem `HeldResponseTransport` (interno: segura a primeira chamada de cada rota marcada até o teste responder), `raceTestBaseURL` (interno) e `APIClientSessionRaceTests`. `client/FridgeMagnetTests/SessionStoreHouseholdRaceTests.swift` tem `SessionStoreHouseholdRaceTests`. Mais três testes em `KeychainTokenStoreTests`. Os nomes novos deste plano não podem repetir esses.
+
+**O que muda na execução deste plano**
+
+- No `SessionCoordinator.runRefresh` da Task 1, troque `KeychainTokenStore.delete()` por `delete(ifRefreshTokenIs: current.refreshToken)`, com o aviso só quando ele devolver `true`. Troque `KeychainTokenStore.save(pair)` por `replace(ifRefreshTokenIs: current.refreshToken, with: pair)`; quando ele devolver `false`, revogue o par descartado e lance `sessionExpired` sem chamar `sessionEstablished`. Leve `revokeDiscardedSession` para onde a renovação passar a morar. Com o trecho do plano como está, `APIClientSessionRaceTests` volta a falhar.
+- `KeychainTokenStore.load()` precisa passar pela mesma trava: o corpo do plano vira o `unlockedLoad()` privado, e `load()` vira `lock.withLock { _ in unlockedLoad() }`. `unlockedRead()` e as comparações podem partir dele. Se o Keychain estiver ilegível na hora de comparar (`.unavailable`), a comparação conta como "mudou": o par é descartado e revogado, porque a gravação falharia do mesmo jeito.
+- Com a comparação, a renovação atrasada se descarta sozinha. O "`logout` esperando a renovação em voo", que a pergunta aberta 2 previa, deixa de ser necessário.
+
+**O que continua aberto na pergunta 2**
+
+- Uma requisição antiga pode ser repetida com a conta nova. Se a requisição saiu com o access token da conta anterior e volta com 401 depois de um login novo, a renovação lê o par que estiver guardado (o da conta nova), renova, e a requisição é repetida como a conta nova. A comparação de hoje não pega esse caso, porque a renovação começa já com o par novo. Um caminho possível: `KeychainTokenStore` ganha um número de sessão que muda em `save` (login), `take` e `delete`, mas não em `replace`. `send` guarda esse número quando a requisição sai e, no 401, só renova se ele não tiver mudado. Se mudou, a requisição termina em `sessionExpired`, sem aviso.
