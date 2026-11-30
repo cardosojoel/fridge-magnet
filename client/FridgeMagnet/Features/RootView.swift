@@ -86,23 +86,22 @@ struct RootView: View {
     }
 }
 
-/// Destino de `.inHousehold` desde o plano 02-05 — assunção do planejador registrada em
-/// `<planner_assumptions>` do plano (o `02-UI-SPEC.md` fixa o título/FAB do feed, mas não
-/// diz como o mural e a tela da casa convivem): duas abas, Mural primeiro (tela de uso
-/// diário) e Casa depois (administração). Rótulos de `FMCopy`, confirmados no checkpoint de
-/// verificação humana do plano.
+/// Destino de `.inHousehold` desde o plano 02-05: dois destinos (`FMAppTab`), Mural primeiro
+/// (tela de uso diário) e Casa depois (administração), no contêiner de navegação do Material
+/// — barra embaixo no compacto, trilho na lateral no regular e no Mac, ⌘1 e ⌘2. Os destinos
+/// ficam todos vivos (trocar de aba não recarrega nem perde a rolagem; a Casa carrega já na
+/// abertura) e só o selecionado aparece. A Agenda entra como terceiro destino.
 private struct InHouseholdView: View {
-    var body: some View {
-        TabView {
-            MuralFeedView()
-                .tabItem {
-                    Label(FMCopy.muralTabLabel, systemImage: "rectangle.stack")
-                }
+    @State private var selection: FMAppTab = .mural
 
-            HouseholdView()
-                .tabItem {
-                    Label(FMCopy.householdTabLabel, systemImage: "house.fill")
-                }
+    var body: some View {
+        MDNavigationContainer(selection: $selection, destinations: FMAppTab.destinations) { tab in
+            switch tab {
+            case .mural:
+                MuralFeedView()
+            case .casa:
+                HouseholdView()
+            }
         }
     }
 }
