@@ -348,6 +348,36 @@ final class HouseholdDeletionTests: XCTestCase {
         }
     }
 
+    /// A mesma tela parada, agora com a casa atual cheia: a Bia apagou a casa dela no iPhone e
+    /// entrou como adulta na casa da Ana; o Mac, parado no diálogo de apagar a casa antiga,
+    /// manda a confirmação com o id dela. A confirmação nomeia outra casa: 409, nada é apagado e
+    /// a Bia não é tirada da casa em que está, que ela nunca pediu para deixar.
+    func testConfirmationForAnotherHouseholdNeverTakesMemberOutOfCurrentHousehold() async throws {
+        try await TestSupport.withApp { app in
+            let bia = try await Self.makeUserAndToken(app: app, displayName: "Bia")
+            let old = try await Self.postHousehold(app: app, bearer: bia.token, name: "Casa antiga")
+            let deleted = try await Self.leave(app: app, bearer: bia.token, confirmingDeletionOf: old.id)
+            XCTAssertEqual(deleted.status, .noContent)
+            let ana = try await Self.makeUserAndToken(app: app, displayName: "Ana")
+            let house = try await Self.postHousehold(app: app, bearer: ana.token, name: "Casa da Ana")
+            let code = try await Self.postInvite(app: app, bearer: ana.token)
+            let joined = try await Self.postJoin(app: app, bearer: bia.token, code: code)
+            XCTAssertEqual(joined.status, .ok)
+            XCTAssertEqual(joined.dto?.myRole, .adulto)
+            try await Self.postDevice(app: app, bearer: bia.token, apnsToken: "device-token-bia-casa-da-ana")
+
+            let stale = try await Self.leave(app: app, bearer: bia.token, confirmingDeletionOf: old.id)
+
+            XCTAssertEqual(stale.status, .conflict)
+            XCTAssertEqual(stale.error?.code, .householdDeletionNotConfirmed)
+            let current = try await Self.getCurrent(app: app, bearer: bia.token)
+            XCTAssertEqual(current.dto?.id, house.id, "a Bia continua na casa da Ana")
+            XCTAssertEqual(current.dto?.memberCount, 2)
+            let devices = try await Self.rowCount(app: app, table: "device_tokens", householdID: house.id)
+            XCTAssertEqual(devices, 1, "o aparelho da Bia continua registrado na casa")
+        }
+    }
+
     func testMalformedLeaveBodyIsRejectedAndDeletesNothing() async throws {
         try await TestSupport.withApp { app in
             let ana = try await Self.makeUserAndToken(app: app, displayName: "Ana")

@@ -164,7 +164,9 @@ struct HouseholdController: RouteCollection {
         // retrato novo em READ COMMITTED, sob a RLS. Se a remoção ainda não pegou o lock, este
         // INSERT é confirmado antes e o UPDATE dela o alcança.
         guard try await Self.lockHouseholdRow(householdID: context.householdID, on: sql) != nil else {
-            throw Abort(.internalServerError)
+            // Trava nula: a casa foi apagada enquanto este pedido esperava. O 403 de quem não
+            // tem casa, nunca 500.
+            return try Self.notInAHouseholdResponse()
         }
         guard try await Self.requesterIsStillAdmin(householdID: context.householdID, userID: userID, on: req.scopedDB) else {
             return try Self.notAllowedResponse()
@@ -242,7 +244,9 @@ struct HouseholdController: RouteCollection {
         // espera o lock e enxerga `revoked_at` na segunda leitura. Sem ele, o admin recebe 204
         // e um `join` em andamento ainda grava depois.
         guard try await Self.lockHouseholdRow(householdID: context.householdID, on: sql) != nil else {
-            throw Abort(.internalServerError)
+            // Trava nula: a casa foi apagada enquanto este pedido esperava. O 403 de quem não
+            // tem casa, nunca 500.
+            return try Self.notInAHouseholdResponse()
         }
         guard try await Self.requesterIsStillAdmin(householdID: context.householdID, userID: requesterID, on: req.scopedDB) else {
             return try Self.notAllowedResponse()
@@ -478,7 +482,9 @@ struct HouseholdController: RouteCollection {
         // `join` — para a checagem de invariante de último admin ficar serializada com
         // qualquer outra escrita concorrente nesta casa.
         guard try await Self.lockHouseholdRow(householdID: context.householdID, on: sql) != nil else {
-            throw Abort(.internalServerError)
+            // Trava nula: a casa foi apagada enquanto este pedido esperava. O 403 de quem não
+            // tem casa, nunca 500.
+            return try Self.notInAHouseholdResponse()
         }
         guard try await Self.requesterIsStillAdmin(householdID: context.householdID, userID: requesterID, on: req.scopedDB) else {
             return try Self.notAllowedResponse()
@@ -562,7 +568,9 @@ struct HouseholdController: RouteCollection {
         // (join) e pelo rebaixamento de papel (updateMemberRole), agora também contra a
         // corrida simétrica de duas remoções/saídas concorrentes (T-10-01).
         guard try await Self.lockHouseholdRow(householdID: context.householdID, on: sql) != nil else {
-            throw Abort(.internalServerError)
+            // Trava nula: a casa foi apagada enquanto este pedido esperava. O 403 de quem não
+            // tem casa, nunca 500.
+            return try Self.notInAHouseholdResponse()
         }
         guard try await Self.requesterIsStillAdmin(householdID: context.householdID, userID: requesterID, on: req.scopedDB) else {
             return try Self.notAllowedResponse()
@@ -610,8 +618,9 @@ struct HouseholdController: RouteCollection {
     /// A8 (decisão do Joel de 29/11/2026, item 2): o último membro sai apagando a casa e tudo o
     /// que há nela, mas só com a confirmação no corpo (`LeaveHouseholdRequest`) nomeando a casa
     /// dele, conferida sob a trava. Sem ela, 409 `householdDeletionNotConfirmed` e nada sai.
-    /// Com outros membros a confirmação é ignorada, e quem é o único admin continua barrado
-    /// (`lastAdmin`).
+    /// Confirmação que nomeia outra casa dá o mesmo 409 em qualquer caso, sem tirar a pessoa da
+    /// casa atual. Com outros membros a confirmação desta casa é ignorada (nunca apaga a casa), e
+    /// quem é o único admin continua barrado (`lastAdmin`).
     @Sendable
     func leaveHousehold(req: Request) async throws -> Response {
         guard let context = req.householdContext else {
@@ -643,15 +652,22 @@ struct HouseholdController: RouteCollection {
             return try Self.notInAHouseholdResponse()
         }
 
+        // Confirmação que nomeia outra casa: o diálogo era de uma casa que a pessoa já não tem
+        // (tela parada noutro aparelho). Ela pediu para apagar aquela, não para sair desta, então
+        // nada sai, tenha a casa atual um membro ou vários.
+        if let confirmedHouseholdID, confirmedHouseholdID != context.householdID {
+            return try Self.deletionNotConfirmedResponse(
+                message: "A confirmação é de outra casa. Nada foi apagado e você continua na casa atual."
+            )
+        }
+
         if members.count == 1 {
             // Na corrida de dois admins saindo juntos, o segundo chega aqui sozinho e sem corpo,
             // e recebe este 409; o app reabre o diálogo de apagar. O id do corpo só restringe:
-            // a casa apagada é sempre a do contexto, e um id diferente não apaga nada.
+            // a casa apagada é sempre a do contexto.
             guard confirmedHouseholdID == context.householdID else {
-                return try Self.errorResponse(
-                    code: .householdDeletionNotConfirmed,
-                    message: "Você é a única pessoa da casa. Para sair, confirme que a casa e tudo o que há nela serão apagados.",
-                    status: .conflict
+                return try Self.deletionNotConfirmedResponse(
+                    message: "Você é a única pessoa da casa. Para sair, confirme que a casa e tudo o que há nela serão apagados."
                 )
             }
             return try await Self.deleteHousehold(householdID: context.householdID, req: req)
@@ -678,6 +694,13 @@ struct HouseholdController: RouteCollection {
             .filter(\.$household.$id == context.householdID)
             .delete()
         return Response(status: .noContent)
+    }
+
+    /// A8 — o 409 de saída sem confirmação válida para a casa atual: sem corpo quando a pessoa
+    /// é a única, ou com a confirmação de outra casa em qualquer caso. O código é o mesmo nos
+    /// dois; o app decide pelo que mandou (ver `HouseholdViewModel.leaveHousehold`).
+    private static func deletionNotConfirmedResponse(message: String) throws -> Response {
+        try Self.errorResponse(code: .householdDeletionNotConfirmed, message: message, status: .conflict)
     }
 
     /// A8 — a casa que a pessoa confirmou apagar, lida do corpo. Sem corpo (app antigo, saída

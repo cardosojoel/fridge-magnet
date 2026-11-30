@@ -935,6 +935,51 @@ final class InviteTests: XCTestCase {
         }
     }
 
+    // MARK: Casa apagada enquanto a rota admin esperava a trava
+
+    /// A admin pede, no Mac, um convite novo (ou revogar os códigos, trocar um papel, remover
+    /// alguém); o pedido passa pelo middleware e para na trava da casa. Enquanto espera, a casa
+    /// é apagada (no iPhone, por exemplo). A trava volta nula: a resposta é o mesmo 403 do
+    /// middleware para quem não tem casa, nunca 500. Uma casa nova para cada rota.
+    func testAdminRoutesWaitingOnTheHouseholdLockWhenHouseholdIsDeletedGetForbidden() async throws {
+        try await TestSupport.withApp { app in
+            let routes: [(name: String, request: @Sendable (String, UUID) async throws -> HTTPStatus)] = [
+                ("createInvite", { token, _ in try await Self.postInvite(app: app, bearer: token).status }),
+                ("revokeInvites", { token, _ in try await Self.deleteInvites(app: app, bearer: token) }),
+                ("updateMemberRole", { token, memberID in try await Self.promoteToAdmin(app: app, bearer: token, memberID: memberID) }),
+                ("removeMember", { token, memberID in try await Self.deleteMember(app: app, bearer: token, memberID: memberID).status }),
+            ]
+            for route in routes {
+                let admin = try await Self.makeUserAndToken(app: app, displayName: "Admin \(route.name)")
+                let household = try await Self.postHousehold(app: app, bearer: admin.token)
+                let invite = try await Self.postInvite(app: app, bearer: admin.token)
+                let code = try XCTUnwrap(invite.dto?.code)
+                let bia = try await Self.makeUserAndToken(app: app, displayName: "Bia \(route.name)")
+                let joined = try await Self.postJoin(app: app, bearer: bia.token, code: code)
+                XCTAssertEqual(joined.status, .ok)
+                let biaMemberID = try await Self.memberID(app: app, bearer: admin.token, displayName: "Bia \(route.name)")
+                let householdID = household.id
+                let adminToken = admin.token
+                let request = route.request
+
+                let status = try await TestSupport.whileHoldingHouseholdLock(
+                    app: app,
+                    householdID: householdID,
+                    blockedRequest: { try await request(adminToken, biaMemberID) },
+                    beforeReleasing: { sql in
+                        try await sql.raw("DELETE FROM households WHERE id = \(bind: householdID)").run()
+                    }
+                )
+
+                XCTAssertEqual(status, .forbidden, "\(route.name): casa apagada enquanto esperava a trava é 403, nunca 500")
+                let invites = try await HouseholdInvite.query(on: app.db(.owner))
+                    .filter(\.$household.$id == householdID)
+                    .count()
+                XCTAssertEqual(invites, 0, "\(route.name): nada é gravado numa casa que já não existe")
+            }
+        }
+    }
+
     /// UPDATE direto pela conexão de teste do papel de runtime, já com o contexto da casa
     /// aplicado por `whileHoldingHouseholdLock`.
     private static func demoteToAdulto(userID: UUID, householdID: UUID, on sql: any SQLDatabase) async throws {
