@@ -1,4 +1,5 @@
 import FridgeMagnetShared
+import MaterialDesign
 import Observation
 import SwiftUI
 
@@ -75,9 +76,9 @@ final class MentionPickerViewModel {
 /// verificação, nunca entrada de texto livre. Apresentada pelo botão "Marcar alguém" do
 /// compose (plano 02-06 Task 2).
 ///
-/// `jkElevatedSurface`/`FMLayout.sheetShape`, mesmo precedente visual de `ComposeRecadoView`/
-/// `InviteSheet` — sem `NavigationStack` (nenhuma outra folha do mural usa uma), por isso os
-/// botões de concluir/cancelar ficam inline no corpo, não num toolbar.
+/// Cabeçalho `MDSheetHeader` e estilo `mdSheetStyle()`, mesmo precedente visual de
+/// `ComposeRecadoView`/`InviteSheet` — sem `NavigationStack` (nenhuma outra folha do mural usa
+/// uma), por isso os botões de concluir/cancelar ficam inline no corpo, não num toolbar.
 struct MentionPickerView: View {
     @State private var viewModel: MentionPickerViewModel
     @State private var searchText = ""
@@ -93,30 +94,31 @@ struct MentionPickerView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FMSpacing.lg) {
-            Text(FMCopy.muralMentionPickerTitle)
-                .font(FMTypography.heading)
+        VStack(spacing: 0) {
+            MDSheetHeader(title: FMCopy.muralMentionPickerTitle)
 
-            switch viewModel.state {
-            case .loading:
-                ProgressView()
-                    .frame(maxWidth: .infinity)
-            case .loaded(let members):
-                loadedContent(members: members)
-            case .error(let message, let lastGood):
-                errorContent(message: message, lastGood: lastGood)
+            VStack(alignment: .leading, spacing: MDSpacing.s24) {
+                switch viewModel.state {
+                case .loading:
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                case .loaded(let members):
+                    loadedContent(members: members)
+                case .error(let message, let lastGood):
+                    errorContent(message: message, lastGood: lastGood)
+                }
+
+                confirmButton
+
+                Button(FMCopy.cancelButtonLabel) {
+                    dismiss()
+                }
+                .buttonStyle(.md(.text, fullWidth: true))
             }
-
-            confirmButton
-
-            Button(FMCopy.cancelButtonLabel) {
-                dismiss()
-            }
-            .frame(maxWidth: .infinity)
+            .padding(.horizontal, MDSpacing.s24)
+            .padding(.bottom, MDSpacing.s24)
         }
-        .padding(FMSpacing.lg)
-        .background(.thickMaterial)
-        .presentationCornerRadius(FMLayout.sheetCornerRadius)
+        .mdSheetStyle()
         .task {
             await viewModel.load()
         }
@@ -129,14 +131,13 @@ struct MentionPickerView: View {
     private func loadedContent(members: [MemberDTO]) -> some View {
         if members.count <= 1 {
             Text(FMCopy.muralMentionPickerOnlyMemberState)
-                .font(FMTypography.label)
-                .foregroundStyle(.secondary)
+                .mdTypography(.bodyMedium)
+                .foregroundStyle(.md(.onSurfaceVariant))
         } else {
-            TextField(FMCopy.muralMentionPickerSearchPlaceholder, text: $searchText)
-                .font(FMTypography.body)
+            MDTextField(text: $searchText, placeholder: FMCopy.muralMentionPickerSearchPlaceholder)
 
             ScrollView {
-                LazyVStack(spacing: FMSpacing.xs) {
+                LazyVStack(spacing: MDSpacing.s4) {
                     ForEach(filteredMembers(members), id: \.id) { member in
                         memberRow(member)
                     }
@@ -151,25 +152,26 @@ struct MentionPickerView: View {
         return members.filter { ($0.displayName ?? "").localizedCaseInsensitiveContains(query) }
     }
 
-    /// Altura mínima `FMLayout.memberRowMinHeight`, nome truncado em uma linha (mesma
-    /// convenção da lista de membros da Fase 1), área tocável cobrindo a linha inteira.
+    /// Linha `MDListItem` (altura mínima de 56, nome truncado em uma linha — mesma convenção da
+    /// lista de membros da Fase 1), área tocável cobrindo a linha inteira. Selecionada: contêiner
+    /// `secondaryContainer`, traço de selecionado e a marca de verificação à direita (a marca
+    /// fica escondida do VoiceOver, que já ouve o traço).
     private func memberRow(_ member: MemberDTO) -> some View {
         let isSelected = viewModel.selectedUserIDs.contains(member.userID)
         return Button {
             viewModel.toggle(member)
         } label: {
-            HStack(spacing: FMSpacing.sm) {
-                Text(member.displayName ?? FMCopy.householdUnnamedMember)
-                    .font(FMTypography.body)
-                    .lineLimit(1)
-                    .foregroundStyle(isSelected ? FMColor.jkAccent : Color.primary)
-                Spacer()
-                if isSelected {
-                    Image(systemName: "checkmark")
-                        .foregroundStyle(FMColor.jkAccent)
+            MDListItem(
+                headline: member.displayName ?? FMCopy.householdUnnamedMember,
+                isSelected: isSelected,
+                leading: { EmptyView() },
+                trailing: {
+                    if isSelected {
+                        Image(systemName: "checkmark")
+                            .accessibilityHidden(true)
+                    }
                 }
-            }
-            .frame(minHeight: FMLayout.memberRowMinHeight)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -180,14 +182,14 @@ struct MentionPickerView: View {
         if let lastGood {
             loadedContent(members: lastGood)
         }
-        VStack(spacing: FMSpacing.sm) {
+        VStack(spacing: MDSpacing.s8) {
             Text(message)
-                .font(FMTypography.label)
-                .foregroundStyle(FMColor.jkDestructive)
+                .mdTypography(.bodyMedium)
+                .foregroundStyle(.md(.error))
             Button(FMCopy.retryButtonLabel) {
                 Task { await viewModel.load() }
             }
-            .font(FMTypography.body)
+            .buttonStyle(.md(.text))
         }
     }
 
@@ -198,6 +200,6 @@ struct MentionPickerView: View {
         } label: {
             Text(FMCopy.doneButtonLabel)
         }
-        .buttonStyle(.jkPrimary)
+        .buttonStyle(.md(.filled, fullWidth: true))
     }
 }

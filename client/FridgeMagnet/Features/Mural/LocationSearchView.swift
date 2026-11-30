@@ -1,9 +1,10 @@
 import MapKit
+import MaterialDesign
 import SwiftUI
 
 /// Folha de busca de endereço por texto digitado (D-12, plano 02-10) — mesmo molde visual da
-/// folha do seletor de membros: material espesso, raio de canto de folha, título no papel de
-/// cabeçalho, e linhas de resultado com a mesma altura mínima de linha. Nenhum indicador de
+/// folha do seletor de membros: `mdSheetStyle()`, título em `MDSheetHeader`, e linhas de
+/// resultado em `MDListItem` com a mesma altura mínima de linha. Nenhum indicador de
 /// carregamento é desenhado de propósito: os resultados do completador chegam por atualização
 /// a cada tecla (02-UI-SPEC.md, linha "loading | location-search", backstop confirmado pela
 /// verificação humana desta onda). Tocar numa linha resolve a escolha em nome + coordenada;
@@ -22,81 +23,66 @@ struct LocationSearchView: View {
     let onPick: (ResolvedLocation) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: FMSpacing.lg) {
-            Text(FMCopy.muralLocationSearchTitle)
-                .font(FMTypography.heading)
+        VStack(spacing: 0) {
+            MDSheetHeader(title: FMCopy.muralLocationSearchTitle)
 
-            searchField
+            VStack(alignment: .leading, spacing: MDSpacing.s24) {
+                searchField
 
-            if let message = displayedErrorMessage {
-                Text(message)
-                    .font(FMTypography.label)
-                    .foregroundStyle(FMColor.jkDestructive)
-            } else if showsNoResults {
-                Text(FMCopy.muralLocationSearchNoResults)
-                    .font(FMTypography.label)
-                    .foregroundStyle(.secondary)
+                if let message = displayedErrorMessage {
+                    Text(message)
+                        .mdTypography(.bodyMedium)
+                        .foregroundStyle(.md(.error))
+                } else if showsNoResults {
+                    Text(FMCopy.muralLocationSearchNoResults)
+                        .mdTypography(.bodyMedium)
+                        .foregroundStyle(.md(.onSurfaceVariant))
+                }
+
+                resultsArea
+
+                Button(FMCopy.cancelButtonLabel) {
+                    dismiss()
+                }
+                .buttonStyle(.md(.text, fullWidth: true))
             }
-
-            resultsArea
-
-            Button(FMCopy.cancelButtonLabel) {
-                dismiss()
-            }
-            .frame(maxWidth: .infinity)
+            .padding(.horizontal, MDSpacing.s24)
+            .padding(.bottom, MDSpacing.s24)
         }
-        .padding(FMSpacing.lg)
-        .background(.thickMaterial)
-        .presentationCornerRadius(FMLayout.sheetCornerRadius)
+        .mdSheetStyle()
     }
 
     private var searchField: some View {
-        HStack(spacing: FMSpacing.sm) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-
-            TextField(FMCopy.muralLocationSearchPlaceholder, text: $query)
-                .font(FMTypography.body)
-                .onChange(of: query) { _, newValue in
-                    resolutionFailed = false
-                    searchService.updateQuery(newValue)
-                }
+        MDTextField(
+            text: $query,
+            placeholder: FMCopy.muralLocationSearchPlaceholder,
+            leadingSystemImage: "magnifyingglass"
+        )
+        .onChange(of: query) { _, newValue in
+            resolutionFailed = false
+            searchService.updateQuery(newValue)
         }
     }
 
     /// A área de resultados está sempre presente (mesmo vazia): nada digitado ainda → vazia,
     /// sem gráfico ou texto extra (o placeholder do campo já carrega a orientação); erro →
     /// vazia, com a mensagem inline acima; populada → uma linha por completion, visualmente
-    /// idêntica a uma linha do seletor de membros na mesma superfície: pino em círculo neutro
-    /// + título no papel de corpo + subtítulo no papel de rótulo, altura mínima igual à do
-    /// seletor (§Spacing Scale — nenhum valor novo).
+    /// idêntica a uma linha do seletor de membros na mesma superfície: pino à esquerda,
+    /// título e subtítulo em `MDListItem`, altura mínima igual à do seletor.
     private var resultsArea: some View {
         List(displayedResults, id: \.self) { completion in
             Button {
                 Task { await pick(completion) }
             } label: {
-                HStack(spacing: FMSpacing.sm) {
-                    Image(systemName: "mappin.circle.fill")
-                        .foregroundStyle(.secondary)
-
-                    VStack(alignment: .leading, spacing: FMSpacing.xs) {
-                        Text(completion.title)
-                            .font(FMTypography.body)
-                            .lineLimit(1)
-                        if !completion.subtitle.isEmpty {
-                            Text(completion.subtitle)
-                                .font(FMTypography.label)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-
-                    Spacer()
-                }
-                .frame(minHeight: FMLayout.memberRowMinHeight)
+                MDListItem(
+                    headline: completion.title,
+                    supporting: completion.subtitle.isEmpty ? nil : completion.subtitle,
+                    leading: { Image(systemName: "mappin.circle.fill") }
+                )
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .listRowInsets(EdgeInsets())
             .listRowBackground(Color.clear)
         }
         .listStyle(.plain)

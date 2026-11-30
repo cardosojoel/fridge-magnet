@@ -1,4 +1,5 @@
 import FridgeMagnetShared
+import MaterialDesign
 import SwiftUI
 
 /// Tela Arquivados do admin (D-15, plano 02-12) — alcançada pela linha de navegação da aba
@@ -6,6 +7,9 @@ import SwiftUI
 /// nas duas rotas (plano 02-11). Mora em `Features/Mural/` junto do resto do domínio de
 /// recado (`<planner_assumptions>` item 2 do plano): quem for mexer no cartão de recado
 /// encontra as duas renderizações lado a lado.
+///
+/// O título "Arquivados" mora na barra do sistema (`navigationTitle`, com o botão de voltar e o
+/// gesto de sempre), não numa linha da lista.
 ///
 /// Quatro estados do contrato (`02-UI-SPEC.md` § Addendum 2, `archived-list`): carregando
 /// (3 esqueletos), vazio, populado (cartões simplificados, do mais recentemente arquivado
@@ -16,17 +20,18 @@ import SwiftUI
 /// relativo, igual ao do feed), carrossel de foto quando há foto (mesmo componente, mesma
 /// proporção quadrada e mesmo recorte de cantos do cartão do feed), texto cortado em 5
 /// linhas **sem** botão de expandir (é superfície de contexto para decidir, não superfície
-/// de leitura), e um único botão de ação — Desarquivar, em cor de destaque (a única adição
-/// à lista de usos reservados de accent deste adendo: é o único CTA da tela). Ficam
+/// de leitura), e um único botão de ação — Desarquivar, botão de texto do Material (o único
+/// CTA da tela). Ficam
 /// deliberadamente de fora: barra de reações, prévia de comentários, chips de menção e menu
 /// de overflow.
 struct ArchivedRecadosView: View {
     @State private var viewModel = ArchivedRecadosViewModel()
 
+    /// Título da tela, na barra de navegação do sistema.
+    static let navigationTitleText = FMCopy.muralArchivedTitle
+
     var body: some View {
         List {
-            titleRow
-
             switch viewModel.state {
             case .loading:
                 loadingSkeleton
@@ -46,7 +51,12 @@ struct ArchivedRecadosView: View {
         // declarada na view, atrelada à contagem de itens, sem o view-model depender do
         // framework de interface.
         .animation(.default, value: loadedCount)
-        .jkGlassBackground()
+        .navigationTitle(Self.navigationTitleText)
+        .mdBackground()
+        #if os(iOS)
+        .toolbarBackground(MDRoleStyle(.surface), for: .navigationBar)
+        .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+        #endif
         .task {
             await viewModel.load()
         }
@@ -60,36 +70,27 @@ struct ArchivedRecadosView: View {
         return 0
     }
 
-    /// Título da tela no papel tipográfico de cabeçalho, mesma convenção do feed.
-    private var titleRow: some View {
-        Text(FMCopy.muralArchivedTitle)
-            .font(FMTypography.heading)
-            .plainRow()
-    }
-
-    /// 3 cartões vazios com o modificador de esqueleto — mesma convenção do feed
+    /// Cartões de esqueleto de carregamento — mesma convenção do feed
     /// (`02-UI-SPEC.md` "loading | archived-list").
     private var loadingSkeleton: some View {
-        ForEach(0..<3, id: \.self) { _ in
-            FMCard {
-                Color.clear.frame(height: FMLayout.memberRowMinHeight)
-            }
-            .jkShimmerPlaceholder(isActive: true)
-            .plainRow()
+        ForEach(0..<FMSkeleton.rowCount, id: \.self) { _ in
+            FMSkeletonCard(height: FMSkeleton.feedCardHeight)
+                .plainRow()
         }
     }
 
     /// `02-UI-SPEC.md` "empty | archived-list" — título e corpo do estado vazio.
     private var emptyState: some View {
-        VStack(spacing: FMSpacing.sm) {
+        VStack(spacing: MDSpacing.s8) {
             Text(FMCopy.muralArchivedEmptyHeading)
-                .font(FMTypography.heading)
+                .mdTypography(.titleLarge)
+                .foregroundStyle(.md(.onSurface))
             Text(FMCopy.muralArchivedEmptyBody)
-                .font(FMTypography.label)
-                .foregroundStyle(.secondary)
+                .mdTypography(.bodyMedium)
+                .foregroundStyle(.md(.onSurfaceVariant))
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, FMSpacing.xxl)
+        .padding(.top, MDSpacing.s48)
         .plainRow()
     }
 
@@ -109,14 +110,14 @@ struct ArchivedRecadosView: View {
             loadedContent(items: lastGood)
         }
 
-        VStack(spacing: FMSpacing.sm) {
+        VStack(spacing: MDSpacing.s8) {
             Text(message)
-                .font(FMTypography.label)
-                .foregroundStyle(FMColor.jkDestructive)
+                .mdTypography(.bodyMedium)
+                .foregroundStyle(.md(.error))
             Button(FMCopy.retryButtonLabel) {
                 Task { await viewModel.load() }
             }
-            .font(FMTypography.body)
+            .buttonStyle(.md(.text))
         }
         .frame(maxWidth: .infinity)
         .plainRow()
@@ -125,8 +126,8 @@ struct ArchivedRecadosView: View {
     // MARK: - Cartão simplificado
 
     private func archivedCard(_ recado: RecadoDTO) -> some View {
-        FMCard {
-            VStack(alignment: .leading, spacing: FMSpacing.sm) {
+        MDCard(.filled) {
+            VStack(alignment: .leading, spacing: MDSpacing.s8) {
                 cardHeader(recado)
 
                 if !recado.photos.isEmpty {
@@ -135,17 +136,18 @@ struct ArchivedRecadosView: View {
 
                 if let text = recado.text, !text.isEmpty {
                     Text(text)
-                        .font(FMTypography.body)
+                        .mdTypography(.bodyLarge)
+                        .foregroundStyle(.md(.onSurface))
                         .lineLimit(5)
                 }
 
                 unarchiveButton(recado)
-                    .padding(.top, FMSpacing.xs)
+                    .padding(.top, MDSpacing.s4)
 
                 if viewModel.actionErrorRecadoID == recado.id, let actionErrorMessage = viewModel.actionErrorMessage {
                     Text(actionErrorMessage)
-                        .font(FMTypography.label)
-                        .foregroundStyle(FMColor.jkDestructive)
+                        .mdTypography(.bodyMedium)
+                        .foregroundStyle(.md(.error))
                 }
             }
         }
@@ -156,35 +158,31 @@ struct ArchivedRecadosView: View {
     private func cardHeader(_ recado: RecadoDTO) -> some View {
         HStack(alignment: .firstTextBaseline) {
             Text(recado.authorDisplayName ?? FMCopy.householdUnnamedMember)
-                .font(FMTypography.body.weight(.semibold))
+                .mdTypography(.titleMedium)
+                .foregroundStyle(.md(.onSurface))
                 .lineLimit(1)
 
             Text(recado.createdAt, style: .relative)
-                .font(FMTypography.label)
-                .foregroundStyle(.secondary)
+                .mdTypography(.bodyMedium)
+                .foregroundStyle(.md(.onSurfaceVariant))
 
             Spacer()
         }
     }
 
     /// Único botão de ação por cartão — a cópia de desarquivar com o glifo de retorno, em
-    /// cor de destaque (a única adição à lista de usos reservados de accent deste adendo:
-    /// CTA solitário da tela, critério da própria lista).
+    /// botão de texto do Material (CTA solitário da tela).
     private func unarchiveButton(_ recado: RecadoDTO) -> some View {
         Button {
             Task { await viewModel.unarchive(recadoID: recado.id) }
         } label: {
-            Label(FMCopy.muralArchivedUnarchiveCTA, systemImage: "arrow.uturn.backward")
-                .font(FMTypography.body)
-                .foregroundStyle(FMColor.jkAccent)
-                .frame(minHeight: FMLayout.minTapTarget)
-                .contentShape(Rectangle())
+            MDButtonLabel(title: FMCopy.muralArchivedUnarchiveCTA, systemImage: "arrow.uturn.backward")
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.md(.text))
     }
 
     /// Mesmo componente, mesma proporção quadrada e mesmo recorte de cantos do cartão do
-    /// feed — borda a borda dentro do `FMCard`, compensando o padding interno.
+    /// feed — borda a borda dentro do `MDCard`, compensando o recuo interno do cartão.
     private func photoCarousel(_ recado: RecadoDTO) -> some View {
         FMPhotoCarousel(items: viewModel.photoURLs(for: recado.id)) { photo in
             AsyncImage(url: photo.downloadURL) { phase in
@@ -192,7 +190,7 @@ struct ArchivedRecadosView: View {
                 case .success(let image):
                     image.resizable().scaledToFill()
                 case .empty:
-                    Color.clear.jkShimmerPlaceholder(isActive: true)
+                    FMPhotoPlaceholder()
                 case .failure:
                     Color.clear
                 @unknown default:
@@ -202,16 +200,9 @@ struct ArchivedRecadosView: View {
             .clipped()
         }
         .aspectRatio(1, contentMode: .fit)
-        .clipShape(
-            .rect(
-                topLeadingRadius: FMLayout.cardCornerRadius,
-                bottomLeadingRadius: 0,
-                bottomTrailingRadius: 0,
-                topTrailingRadius: FMLayout.cardCornerRadius
-            )
-        )
-        .padding(.top, -FMSpacing.md)
-        .padding(.horizontal, -FMSpacing.md)
+        .clipShape(MDRoundedShape(MDCardMetrics.corner, edges: .top))
+        .padding(.top, -MDCardMetrics.padding)
+        .padding(.horizontal, -MDCardMetrics.padding)
     }
 }
 
