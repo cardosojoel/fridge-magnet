@@ -136,6 +136,28 @@ final class InviteTests: XCTestCase {
         return (userID, token)
     }
 
+    /// Grava um convite direto pela conexão do dono — único jeito de ter um convite vencido
+    /// ou revogado sem esperar 7 dias. Mesmo atalho de
+    /// `testJoinWithExpiredInviteReturnsInviteExpired` (a tabela não tem FORCE, então o dono
+    /// não passa pela policy).
+    private static func insertInvite(
+        app: Application,
+        householdID: UUID,
+        createdBy: UUID,
+        code: String,
+        expiresAt: Date,
+        revokedAt: Date? = nil
+    ) async throws {
+        let invite = HouseholdInvite(
+            householdID: householdID,
+            code: code,
+            createdByUserID: createdBy,
+            expiresAt: expiresAt,
+            revokedAt: revokedAt
+        )
+        try await invite.save(on: app.db(.owner))
+    }
+
     // MARK: POST /api/v1/households/current/invites
 
     func testCreateInviteAsAdminReturnsSixCharacterCodeAndSevenDayExpiry() async throws {
@@ -291,13 +313,48 @@ final class InviteTests: XCTestCase {
     func testListInvitesReturnsOnlyLiveInvitesOfTheCurrentHousehold() async throws {
         try await TestSupport.withApp { app in
             let admin = try await Self.makeUserAndToken(app: app, displayName: "Admin")
-            _ = try await Self.postHousehold(app: app, bearer: admin.token)
-            let created = try await Self.postInvite(app: app, bearer: admin.token)
+            let household = try await Self.postHousehold(app: app, bearer: admin.token)
+            let live = try await Self.postInvite(app: app, bearer: admin.token)
+            let liveCode = try XCTUnwrap(live.dto?.code)
+
+            try await Self.insertInvite(
+                app: app, householdID: household.id, createdBy: admin.id,
+                code: "VENCID", expiresAt: Date().addingTimeInterval(-60)
+            )
+            try await Self.insertInvite(
+                app: app, householdID: household.id, createdBy: admin.id,
+                code: "REVOGD", expiresAt: Date().addingTimeInterval(3600), revokedAt: Date()
+            )
+
+            let otherAdmin = try await Self.makeUserAndToken(app: app, displayName: "Admin da Outra Casa")
+            _ = try await Self.postHousehold(app: app, bearer: otherAdmin.token, name: "Outra Casa")
+            let foreign = try await Self.postInvite(app: app, bearer: otherAdmin.token)
+            XCTAssertEqual(foreign.status, .created)
 
             let result = try await Self.getInvites(app: app, bearer: admin.token)
             XCTAssertEqual(result.status, .ok)
-            let createdCode = try XCTUnwrap(created.dto?.code)
-            XCTAssertEqual(result.dtos?.map(\.code), [createdCode])
+            XCTAssertEqual(
+                result.dtos?.map(\.code), [liveCode],
+                "nem o vencido, nem o revogado, nem o convite da outra casa"
+            )
+        }
+    }
+
+    func testListInvitesIsEmptyWhenEveryInviteOfTheHouseholdExpired() async throws {
+        try await TestSupport.withApp { app in
+            let admin = try await Self.makeUserAndToken(app: app, displayName: "Admin")
+            let household = try await Self.postHousehold(app: app, bearer: admin.token)
+            try await Self.insertInvite(
+                app: app, householdID: household.id, createdBy: admin.id,
+                code: "VENCID", expiresAt: Date().addingTimeInterval(-60)
+            )
+
+            let result = try await Self.getInvites(app: app, bearer: admin.token)
+            XCTAssertEqual(result.status, .ok)
+            XCTAssertEqual(
+                result.dtos?.count, 0,
+                "sem convite vivo a lista vem vazia — é o sinal para a folha gerar um novo"
+            )
         }
     }
 

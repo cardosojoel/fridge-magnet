@@ -177,9 +177,13 @@ struct HouseholdController: RouteCollection {
             throw Abort(.forbidden)
         }
 
+        // Só convite vivo (A7): não revogado e com validade no futuro. Sem nenhum vivo a
+        // lista vem vazia, e é isso que faz a folha do cliente gerar um código novo em vez
+        // de mostrar para sempre um que já venceu.
         let invites = try await HouseholdInvite.query(on: req.scopedDB)
             .filter(\.$household.$id == context.householdID)
             .filter(\.$revokedAt == nil)
+            .filter(\.$expiresAt > Date())
             .sort(\.$createdAt, .descending)
             .all()
 

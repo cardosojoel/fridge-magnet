@@ -164,8 +164,9 @@ actor APIClient {
     }
 
     /// `GET /api/v1/households/current/invites` — roda sob RLS na rota escopada; um
-    /// convite de outra casa não tem como chegar aqui (IDENT-05, T-09-03). Ordenado do mais
-    /// recente para o mais antigo pelo servidor.
+    /// convite de outra casa não tem como chegar aqui (IDENT-05, T-09-03). Só convites
+    /// vivos (não revogados e dentro da validade), do mais recente para o mais antigo; lista
+    /// vazia quer dizer que a casa não tem código válido.
     func listInvites() async throws -> [InviteDTO] {
         let (data, response) = try await send(
             path: "api/v1/households/current/invites", method: "GET", body: nil, requiresAuth: true
