@@ -118,14 +118,20 @@ struct AuthController: RouteCollection {
 
         let deviceToken = body.apnsToken?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if let userID = revokedUserID, !deviceToken.isEmpty {
-            try await req.db.transaction { transactionDB in
-                // Só a cláusula de usuário da policy de `device_tokens` vale aqui: a linha de
-                // outra pessoa continua invisível, e o filtro por `user_id` repete a regra.
-                try await HouseholdContextMiddleware.applyCurrentUserContext(userID: userID, on: transactionDB)
-                try await DeviceToken.query(on: transactionDB)
-                    .filter(\.$apnsToken == deviceToken)
-                    .filter(\.$user.$id == userID)
-                    .delete()
+            do {
+                try await req.db.transaction { transactionDB in
+                    // Só a cláusula de usuário da policy de `device_tokens` vale aqui: a linha de
+                    // outra pessoa continua invisível, e o filtro por `user_id` repete a regra.
+                    try await HouseholdContextMiddleware.applyCurrentUserContext(userID: userID, on: transactionDB)
+                    try await DeviceToken.query(on: transactionDB)
+                        .filter(\.$apnsToken == deviceToken)
+                        .filter(\.$user.$id == userID)
+                        .delete()
+                }
+            } catch {
+                // A sessão já foi revogada: o logout vale e a resposta continua 204. O log não
+                // leva nenhum dos dois tokens nem a mensagem do banco (que pode citar o valor).
+                req.logger.warning("Logout: falha ao desligar o aparelho da sessão revogada (\(String(describing: type(of: error))))")
             }
         }
         return Response(status: .noContent)

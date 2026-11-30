@@ -508,7 +508,7 @@ final class DeviceTokenTests: XCTestCase {
     private static func claimViaSQL(
         app: Application,
         householdID: UUID?,
-        userID: UUID,
+        userID: UUID?,
         token: String
     ) async throws -> String {
         try await TestSupport.withAppRoleConnection(app: app, householdID: householdID, userID: userID) { sql in
@@ -599,6 +599,69 @@ final class DeviceTokenTests: XCTestCase {
                 app: app, householdID: householdA.id, userID: ana.id, apnsToken: token
             )
             XCTAssertEqual(underA, 1, "a recusa não mexe na linha da Ana")
+        }
+    }
+
+    /// Chama a função e exige que o Postgres a recuse com o `sqlState` dado — antes da
+    /// migração o erro seria 42883 (função inexistente), e o teste falharia.
+    private static func assertClaimRefused(
+        app: Application,
+        householdID: UUID?,
+        userID: UUID?,
+        token: String,
+        sqlState: String,
+        _ message: String,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws {
+        do {
+            _ = try await claimViaSQL(app: app, householdID: householdID, userID: userID, token: token)
+            XCTFail(message, file: file, line: line)
+        } catch let error as PSQLError {
+            XCTAssertEqual(error.serverInfo?[.sqlState], sqlState, message, file: file, line: line)
+        } catch {
+            XCTFail("erro inesperado, não veio do Postgres: \(String(reflecting: error))", file: file, line: line)
+        }
+    }
+
+    func testClaimFunctionRefusesContextWithoutUser() async throws {
+        try await TestSupport.withApp { app in
+            let ana = try await Self.makeUserAndToken(app: app, displayName: "Ana")
+            let householdA = try await Self.postHousehold(app: app, bearer: ana.token, name: "Casa A")
+            let token = "device-token-no-user-context"
+            _ = try await Self.postDevice(
+                app: app, bearer: ana.token,
+                body: DeviceRegistrationRequest(apnsToken: token, platform: .ios, environment: .sandbox)
+            )
+
+            // Sem usuário e sem casa no contexto: sem a recusa, a função cairia no ramo
+            // "sem casa" e apagaria o aparelho da Ana.
+            try await Self.assertClaimRefused(
+                app: app, householdID: nil, userID: nil, token: token, sqlState: "42501",
+                "sem usuário no contexto a transferência é recusada"
+            )
+
+            let underA = try await Self.countDeviceTokenRows(
+                app: app, householdID: householdA.id, userID: ana.id, apnsToken: token
+            )
+            XCTAssertEqual(underA, 1, "a recusa não mexe na linha da Ana")
+        }
+    }
+
+    func testClaimFunctionRefusesEmptyToken() async throws {
+        try await TestSupport.withApp { app in
+            let bruno = try await Self.makeUserAndToken(app: app, displayName: "Bruno")
+            let householdB = try await Self.postHousehold(app: app, bearer: bruno.token, name: "Casa B")
+
+            try await Self.assertClaimRefused(
+                app: app, householdID: householdB.id, userID: bruno.id, token: "", sqlState: "22023",
+                "token vazio é recusado pela própria função"
+            )
+
+            let rows = try await Self.countDeviceTokenRows(
+                app: app, householdID: householdB.id, userID: bruno.id, apnsToken: ""
+            )
+            XCTAssertEqual(rows, 0, "nenhuma linha com token vazio é gravada")
         }
     }
 
@@ -868,6 +931,32 @@ final class DeviceTokenTests: XCTestCase {
 
             let rows = try await Self.countDeviceTokenRows(app: app, householdID: household.id, apnsToken: token)
             XCTAssertEqual(rows, 1, "refresh token já revogado não é credencial para desligar aparelho")
+        }
+    }
+
+    func testLogoutStillAnswersNoContentWhenTurningDeviceOffFails() async throws {
+        try await TestSupport.withApp { app in
+            let session = try await Self.loginWithApple(app: app)
+            _ = try await Self.postHousehold(app: app, bearer: session.accessToken)
+
+            // O Postgres não aceita o caractere nulo num texto: o apagar do aparelho falha
+            // depois de a sessão já ter sido revogada.
+            let status = try await Self.postLogout(
+                app: app, refreshToken: session.refreshToken, apnsToken: "device-token-\u{0000}-broken"
+            )
+            XCTAssertEqual(status, .noContent, "o logout responde sempre 204, mesmo se desligar o aparelho falhar")
+
+            var refreshStatus: HTTPStatus = .ok
+            try await app.testable().test(
+                .POST, "/api/v1/auth/refresh",
+                beforeRequest: { (req: inout XCTHTTPRequest) async throws in
+                    try req.content.encode(RefreshRequest(refreshToken: session.refreshToken), as: .json)
+                },
+                afterResponse: { (res: XCTHTTPResponse) async throws in
+                    refreshStatus = res.status
+                }
+            )
+            XCTAssertEqual(refreshStatus, .unauthorized, "a sessão saiu de verdade, mesmo com a falha no aparelho")
         }
     }
 }

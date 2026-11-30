@@ -67,14 +67,18 @@ struct DeviceController: RouteCollection {
             return Response(status: .created)
         case "updated":
             return Response(status: .ok)
-        default:
-            // "released": sem casa, a linha da conta anterior foi apagada e não há onde
-            // guardar o aparelho — mesmo 403 do `HouseholdContextMiddleware`.
+        case "released":
+            // Sem casa, a linha da conta anterior foi apagada e não há onde guardar o
+            // aparelho — mesmo 403 do `HouseholdContextMiddleware`.
             return try Self.errorResponse(
                 code: .forbidden,
                 message: "Você ainda não pertence a uma casa.",
                 status: .forbidden
             )
+        default:
+            // Resultado que a função não devolve hoje: nunca vira sucesso nem 403 por engano.
+            req.logger.error("Registro de aparelho: resultado inesperado da transferência")
+            throw Abort(.internalServerError)
         }
     }
 
