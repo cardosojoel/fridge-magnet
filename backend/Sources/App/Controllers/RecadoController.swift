@@ -1148,8 +1148,10 @@ struct RecadoController: RouteCollection {
     /// torna um recado arquivado invisível — 404 para TODO papel, inclusive admin (um 404
     /// que dependesse do papel seria, ele próprio, um oráculo de existência da linha). O
     /// padrão falso é deliberado: toda rota existente herda a invisibilidade sem ser editada
-    /// uma por uma, e só a rota de desarquivar passa `includeArchived: true`.
-    private static func loadRecadoOrNotFound(
+    /// uma por uma, e só a rota de desarquivar passa `includeArchived: true`. Interna (não
+    /// `private`) de propósito: as rotas de foto por id de `RecadoPhotoController` usam esta
+    /// mesma função, senão a invisibilidade do arquivado volta a ter duas cópias (A9).
+    static func loadRecadoOrNotFound(
         _ recadoID: UUID,
         on db: any Database,
         includeArchived: Bool = false

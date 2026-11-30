@@ -138,6 +138,71 @@ final class RecadoPinArchiveTests: XCTestCase {
         return (status, items)
     }
 
+    /// Anexa UMA foto confirmada ao recado (presign → objeto marcado como enviado no duplo →
+    /// confirm) e devolve o id da linha e a chave — as rotas de foto da tabela de 404 precisam
+    /// de uma foto real do recado arquivado (A9).
+    private static func attachConfirmedPhoto(
+        app: Application,
+        bearer: String,
+        recadoID: UUID,
+        fake: FakeObjectStorageClient
+    ) async throws -> (photoID: UUID, objectKey: String) {
+        var objectKey: String?
+        try await app.testable().test(
+            .POST, "/api/v1/recados/\(recadoID)/photos/presign",
+            beforeRequest: { (req: inout XCTHTTPRequest) async throws in
+                req.headers.bearerAuthorization = BearerAuthorization(token: bearer)
+                try req.content.encode(
+                    PresignPhotoUploadRequest(slots: [PhotoUploadSlotRequest(contentType: "image/jpeg", byteSize: 1_000)]),
+                    as: .json
+                )
+            },
+            afterResponse: { (res: XCTHTTPResponse) async throws in
+                XCTAssertEqual(res.status, .ok)
+                objectKey = try res.content.decode(PresignPhotoUploadResponse.self).uploads.first?.objectKey
+            }
+        )
+        let key = try XCTUnwrap(objectKey)
+        await fake.markUploaded(key: key)
+
+        var photoID: UUID?
+        try await app.testable().test(
+            .POST, "/api/v1/recados/\(recadoID)/photos/confirm",
+            beforeRequest: { (req: inout XCTHTTPRequest) async throws in
+                req.headers.bearerAuthorization = BearerAuthorization(token: bearer)
+                try req.content.encode(
+                    ConfirmPhotoUploadRequest(photos: [ConfirmPhotoUploadItem(objectKey: key, capturedAt: nil)]),
+                    as: .json
+                )
+            },
+            afterResponse: { (res: XCTHTTPResponse) async throws in
+                XCTAssertEqual(res.status, .created)
+                photoID = try res.content.decode([ConfirmedPhotoDTO].self).first?.id
+            }
+        )
+        return (try XCTUnwrap(photoID), key)
+    }
+
+    private static func postPhotoURLs(
+        app: Application,
+        bearer: String,
+        recadoIDs: [UUID]
+    ) async throws -> [RecadoPhotoURLsDTO] {
+        var captured: PhotoDownloadURLsResponse?
+        try await app.testable().test(
+            .POST, "/api/v1/recados/photos/urls",
+            beforeRequest: { (req: inout XCTHTTPRequest) async throws in
+                req.headers.bearerAuthorization = BearerAuthorization(token: bearer)
+                try req.content.encode(PhotoDownloadURLsRequest(recadoIDs: recadoIDs), as: .json)
+            },
+            afterResponse: { (res: XCTHTTPResponse) async throws in
+                XCTAssertEqual(res.status, .ok)
+                captured = try res.content.decode(PhotoDownloadURLsResponse.self)
+            }
+        )
+        return try XCTUnwrap(captured).recados
+    }
+
     // MARK: Task 1 — fixar/desafixar (D-14)
 
     func testAuthorNonAdminCanPinOwnRecado() async throws {
@@ -481,10 +546,15 @@ final class RecadoPinArchiveTests: XCTestCase {
 
     // MARK: Task 3 — recado arquivado invisível em toda rota; forma do feed (D-15/D-14)
 
-    /// Tabela das nove operações de recado por id — todas devem responder 404 contra um
-    /// recado arquivado, para QUALQUER papel (T-02-64/T-02-68: um 404 que dependesse do
-    /// papel seria, ele próprio, um oráculo de existência da linha).
-    private static func assertAllRecadoRoutesReturn404(app: Application, bearer: String, recadoID: UUID) async throws {
+    /// Tabela das doze operações: as nove do recado e as três de foto por id (A9) — todas
+    /// devem responder 404 contra um recado arquivado, para QUALQUER papel (T-02-64/T-02-68:
+    /// um 404 que dependesse do papel seria, ele próprio, um oráculo de existência da linha).
+    private static func assertAllRecadoRoutesReturn404(
+        app: Application,
+        bearer: String,
+        recadoID: UUID,
+        photoID: UUID
+    ) async throws {
         struct RouteCase {
             let name: String
             let method: HTTPMethod
@@ -507,6 +577,19 @@ final class RecadoPinArchiveTests: XCTestCase {
             .init(name: "criar comentário", method: .POST, suffix: "/comments", encodeBody: {
                 try $0.content.encode(CreateCommentRequest(text: "comentário impossível"), as: .json)
             }),
+            .init(name: "pedir envio de foto", method: .POST, suffix: "/photos/presign", encodeBody: {
+                try $0.content.encode(
+                    PresignPhotoUploadRequest(slots: [PhotoUploadSlotRequest(contentType: "image/jpeg", byteSize: 1_000)]),
+                    as: .json
+                )
+            }),
+            .init(name: "confirmar foto", method: .POST, suffix: "/photos/confirm", encodeBody: {
+                try $0.content.encode(
+                    ConfirmPhotoUploadRequest(photos: [ConfirmPhotoUploadItem(objectKey: "chave-qualquer", capturedAt: nil)]),
+                    as: .json
+                )
+            }),
+            .init(name: "apagar foto", method: .DELETE, suffix: "/photos/\(photoID)", encodeBody: nil),
         ]
 
         for routeCase in routeCases {
@@ -528,17 +611,67 @@ final class RecadoPinArchiveTests: XCTestCase {
 
     func testArchivedRecadoIsNotFoundOnEveryRecadoRoute() async throws {
         try await TestSupport.withApp { app in
+            let fake = FakeObjectStorageClient()
+            app.objectStorageClient = fake
             let (_, members) = try await TestSupport.makeHouseholdWithMembers(app: app, count: 3)
             let admin = members[0]
             let author = members[1]
 
             let recado = try await Self.postRecado(app: app, bearer: author.token, text: "arquivado e inalcançável")
+            let photo = try await Self.attachConfirmedPhoto(app: app, bearer: author.token, recadoID: recado.id, fake: fake)
             try await Self.archive(app: app, bearer: author.token, recadoID: recado.id)
+            let signedPutsBefore = await fake.signedPutKeys.count
 
-            // As nove operações, rodadas DUAS vezes: como autor e como admin — invisível
+            // As doze operações, rodadas DUAS vezes: como autor e como admin — invisível
             // para todo papel, inclusive quem poderia desarquivar.
-            try await Self.assertAllRecadoRoutesReturn404(app: app, bearer: author.token, recadoID: recado.id)
-            try await Self.assertAllRecadoRoutesReturn404(app: app, bearer: admin.token, recadoID: recado.id)
+            try await Self.assertAllRecadoRoutesReturn404(
+                app: app, bearer: author.token, recadoID: recado.id, photoID: photo.photoID
+            )
+            try await Self.assertAllRecadoRoutesReturn404(
+                app: app, bearer: admin.token, recadoID: recado.id, photoID: photo.photoID
+            )
+
+            let signedPutsAfter = await fake.signedPutKeys.count
+            XCTAssertEqual(signedPutsAfter, signedPutsBefore, "nenhuma URL de envio é assinada para recado arquivado")
+            let deletedKeys = await fake.deletedKeys
+            XCTAssertTrue(deletedKeys.isEmpty, "nenhuma foto de recado arquivado sai do armazenamento por estas rotas")
+        }
+    }
+
+    func testPhotoURLsOfArchivedRecadoGoOnlyToAdmin() async throws {
+        try await TestSupport.withApp { app in
+            let fake = FakeObjectStorageClient()
+            app.objectStorageClient = fake
+            let (_, members) = try await TestSupport.makeHouseholdWithMembers(app: app, count: 3)
+            let admin = members[0]
+            let author = members[1]
+            let third = members[2]
+
+            let archived = try await Self.postRecado(app: app, bearer: author.token, text: "foto imprópria")
+            let archivedPhoto = try await Self.attachConfirmedPhoto(
+                app: app, bearer: author.token, recadoID: archived.id, fake: fake
+            )
+            let live = try await Self.postRecado(app: app, bearer: author.token, text: "foto do almoço")
+            let livePhoto = try await Self.attachConfirmedPhoto(app: app, bearer: author.token, recadoID: live.id, fake: fake)
+            try await Self.archive(app: app, bearer: admin.token, recadoID: archived.id)
+            let signedBefore = await fake.signedGetKeys.count
+
+            // Autor não admin e terceiro membro, com o id guardado de antes do arquivamento.
+            for bearer in [author.token, third.token] {
+                let recados = try await Self.postPhotoURLs(app: app, bearer: bearer, recadoIDs: [archived.id, live.id])
+                XCTAssertEqual(recados.map(\.recadoID), [live.id], "recado arquivado não devolve foto a quem não é admin")
+                XCTAssertEqual(recados.first?.photos.map(\.id), [livePhoto.photoID])
+            }
+            let signedForNonAdmins = await fake.signedGetKeys.dropFirst(signedBefore)
+            XCTAssertFalse(
+                signedForNonAdmins.contains(archivedPhoto.objectKey),
+                "nenhuma URL de leitura da foto arquivada chega a ser assinada para quem não é admin"
+            )
+
+            // O painel de Arquivados do admin continua vendo a foto.
+            let adminRecados = try await Self.postPhotoURLs(app: app, bearer: admin.token, recadoIDs: [archived.id])
+            XCTAssertEqual(adminRecados.map(\.recadoID), [archived.id])
+            XCTAssertEqual(adminRecados.first?.photos.map(\.id), [archivedPhoto.photoID])
         }
     }
 
