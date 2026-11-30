@@ -938,10 +938,12 @@ EOF
 - Delete: `client/FridgeMagnet/DesignSystem/FMTheme.swift`
 - Delete: `client/FridgeMagnet/DesignSystem/FMStyles.swift`
 - Modify: `client/FridgeMagnetTests/DesignTokenTests.swift` (apaga `testSpacingScaleMatchesUISpec`, `testLayoutMetricsMatchUISpec` e `testComposeFullScreenDimensionsMatchUISpec`; ficam `testAppMetricsMatchUISpec` e `testMaterialDesignPackageIsLinked`; o comentário do arquivo passa a dizer que o pacote testa os tokens do Material e este arquivo só as medidas do app, sem citar os nomes antigos, que a prova do Step 1 procura também nos testes)
+- Modify: `client/FridgeMagnet/DesignSystem/FMProgressRoles.swift` (saem `onAppleButton` e `onAccentButton` com os comentários deles; fica só `onPhotoDisc`; o comentário do tipo deixa de citar por nome os símbolos que a Checagem C e a prova `fim1` procuram — escreva "a cor de destaque do sistema" no lugar do nome do símbolo)
+- Modify: `client/FridgeMagnetTests/FMProgressRolesTests.swift` (saem `testAccentButtonIndicatorContrastsWithSystemBlueOnIOS` e `testAppleButtonIndicatorContrastsWithBlackAndWhiteButton`; o contraste do arco do botão da Apple já é testado no pacote)
 
 **Interfaces:**
 - Consumes: nada novo.
-- Produces: `client/FridgeMagnet/DesignSystem/` só com `FMCopy`, `FMAppMetrics`, `FMThemePreference`, `FMTopBarScroll` e os componentes das Tasks 3 e 4.
+- Produces: `client/FridgeMagnet/DesignSystem/` só com `FMCopy`, `FMAppMetrics`, `FMThemePreference`, `FMProgressRoles` (só `onPhotoDisc`), `FMTopBarScroll` e os componentes das Tasks 3 e 4.
 - `FMProgressRoles` (nascido na Task 2): depois da Task 6 os botões Google, Microsoft e Apple deixam de usar `onAccentButton` e `onAppleButton`; remova os dois papéis e o teste do botão de cor cheia e do botão da Apple, e mantenha só `onPhotoDisc` (usado pelo compose, Task 9); os testes `testPhotoDiscIndicatorContrastsWithDiscInEveryScheme`, `testOutlinedButtonWaitUsesRootPrimaryNotOnPrimary` e `testRootDefaultRoleWouldNotContrastWithPhotoDisc` ficam (não citam os papéis removidos). `Color.accentColor` não segue o `.tint` do tema: nunca o use esperando `primary`.
 
 - [ ] **Step 1: Rodar a prova e ver falhar**
@@ -955,7 +957,7 @@ grep -rn 'onTapGesture' client/FridgeMagnet/Features client/FridgeMagnet/DesignS
 ```
 Expected agora: `fim1` imprime as definições em `FMTheme.swift`, `FMStyles.swift` e os testes antigos de `DesignTokenTests.swift`.
 
-- [ ] **Step 2: Apagar os dois arquivos e os três testes antigos.**
+- [ ] **Step 2: Apagar os dois arquivos e os três testes antigos de `DesignTokenTests`; tirar de `FMProgressRoles.swift` os dois papéis transitórios e de `FMProgressRolesTests.swift` os dois testes deles** (antes, confirme com `grep -rn 'onAppleButton\|onAccentButton' client/FridgeMagnet` que nenhuma tela ainda os usa; se usar, pare e relate).
 
 - [ ] **Step 3: Rodar a prova e ver passar**
 
@@ -968,12 +970,12 @@ git diff --stat main -- backend Shared; git diff --stat "$(cat "$G/fm-planoA-hea
 (`desing-system/` não existe na `main`: compará-lo com ela listaria o Plano A inteiro; a base é o commit gravado no Step 0 da Task 1.)
 Expected: nada antes de `fim6`.
 
-- [ ] **Step 4: Verificação do cliente** — N − 3 testes XCTest, `** TEST SUCCEEDED **`, `** BUILD SUCCEEDED **`, nada antes de `fim-avisos`; e também `cd desing-system && swift test` → `Test run with … passed` (o pacote continua verde sozinho).
+- [ ] **Step 4: Verificação do cliente** — N − 5 testes XCTest (3 de `DesignTokenTests` e 2 de `FMProgressRolesTests`), `** TEST SUCCEEDED **`, `** BUILD SUCCEEDED **`, nada antes de `fim-avisos`; e também `cd desing-system && swift test` → `Test run with … passed` (o pacote continua verde sozinho).
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add -A client/FridgeMagnet/DesignSystem client/FridgeMagnetTests/DesignTokenTests.swift
+git add -A client/FridgeMagnet/DesignSystem client/FridgeMagnetTests/DesignTokenTests.swift client/FridgeMagnetTests/FMProgressRolesTests.swift
 git commit -F- <<'EOF'
 refactor(design-system): sai o visual antigo de vidro translúcido
 
