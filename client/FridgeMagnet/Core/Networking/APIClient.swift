@@ -457,15 +457,21 @@ actor APIClient {
         return try Self.decode([RecadoDTO].self, from: data)
     }
 
-    /// `POST /api/v1/auth/logout` — D-11: o logout do servidor é o que vale. Leva o token de
-    /// push deste aparelho, quando há um, para o servidor parar de mandar avisos da conta que
-    /// saiu. Sempre apaga o Keychain local, mesmo que a chamada de rede falhe (o dispositivo
-    /// não deve continuar achando que está logado só porque a rede caiu no momento do logout).
-    func logout(apnsToken: String? = nil) async {
-        guard let pair = KeychainTokenStore.read() else { return }
-        let body = try? Self.encoder.encode(LogoutRequest(refreshToken: pair.refreshToken, apnsToken: apnsToken))
-        _ = try? await send(path: "api/v1/auth/logout", method: "POST", body: body, requiresAuth: false)
+    /// `POST /api/v1/auth/logout` — encerra a sessão neste aparelho na hora e avisa o servidor
+    /// em seguida. O Keychain é apagado antes de qualquer espera: com rede fraca, a resposta
+    /// pode demorar até o prazo do transporte, e fechar o app nesse intervalo não pode deixar
+    /// a conta salva aqui; um segundo logout não acha mais nada para mandar, e a resposta
+    /// atrasada não apaga a sessão de quem entrar depois. A chamada leva o refresh token
+    /// lido antes de apagar e o token de push deste aparelho, quando há um, para o servidor
+    /// parar de mandar avisos da conta que saiu. Devolve a chamada em andamento (nula quando
+    /// não havia sessão salva) para quem quiser esperar por ela; falha de rede é ignorada.
+    func beginLogout(apnsToken: String? = nil) -> Task<Void, Never>? {
+        guard let pair = KeychainTokenStore.read() else { return nil }
         KeychainTokenStore.delete()
+        let body = try? Self.encoder.encode(LogoutRequest(refreshToken: pair.refreshToken, apnsToken: apnsToken))
+        return Task {
+            _ = try? await self.send(path: "api/v1/auth/logout", method: "POST", body: body, requiresAuth: false)
+        }
     }
 
     // MARK: - Núcleo: Bearer + renovação em 401 serializada

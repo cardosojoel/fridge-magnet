@@ -65,13 +65,18 @@ final class SessionStore {
         await resolveHouseholdState(fallbackHadHousehold: response.household != nil)
     }
 
-    /// D-11: o servidor decide o logout. Antes da chamada de rede, o aparelho sai do sistema
-    /// de avisos e esquece o token (com ou sem rede, decisão do Joel de 29/11/2026); o token
-    /// vai no logout para o servidor parar de mandar avisos para este aparelho.
+    /// Sair da conta encerra a sessão neste aparelho de qualquer jeito, com ou sem rede e sem
+    /// esperar a resposta do servidor: primeiro o aparelho sai do sistema de avisos e esquece
+    /// o token (decisão do Joel de 29/11/2026), depois a tela volta ao login e a sessão salva
+    /// é apagada, e só então o logout segue para o servidor, levando o token do aparelho. O
+    /// servidor só revoga a sessão e para de mandar avisos para este aparelho; se a rede
+    /// falhar, nada aqui muda. Volta quando a chamada ao servidor termina ou falha.
     func signOut() async {
         let deviceToken = devicePush?.signOutDevice()
-        await apiClient.logout(apnsToken: deviceToken)
-        await endLocalSession()
+        markSignedOut()
+        let serverLogout = await apiClient.beginLogout(apnsToken: deviceToken)
+        await notificationClearer.clearAccountNotifications()
+        await serverLogout?.value
     }
 
     /// Sinalizado por `APIClient` quando uma renovação de 401 falha (refresh ausente,
@@ -86,10 +91,14 @@ final class SessionStore {
     /// A conta deixou de valer aqui: some também tudo o que ela tinha na Central de
     /// Notificações e nos lembretes pendentes.
     private func endLocalSession() async {
+        markSignedOut()
+        await notificationClearer.clearAccountNotifications()
+    }
+
+    private func markSignedOut() {
         currentUser = nil
         household = nil
         state = .signedOut
-        await notificationClearer.clearAccountNotifications()
     }
 
     /// Chamado por `HouseholdViewModel.leaveHousehold()` depois que o servidor confirma a

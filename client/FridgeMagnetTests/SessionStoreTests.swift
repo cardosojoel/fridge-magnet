@@ -16,7 +16,7 @@ final class FakeAccountNotificationClearer: AccountNotificationClearing {
 
 /// Push do aparelho falso — conta as saídas e as voltas de conta que a sessão pediu e anota
 /// se a sessão ainda estava salva na hora da saída (prova que a saída vem antes do logout,
-/// que apaga a sessão no fim).
+/// que apaga a sessão salva antes de ir para a rede).
 @MainActor
 final class FakeDevicePushSession: DevicePushSession {
     private let knownToken: String?
@@ -96,6 +96,47 @@ private actor SessionStubTransport: APIClientTransport {
     }
 }
 
+/// Transporte que segura a resposta do primeiro logout até o teste liberar — a rede fraca, em
+/// que o servidor demora a responder. Logouts seguintes respondem na hora, para um segundo
+/// logout indevido aparecer na contagem em vez de travar o teste.
+private actor HeldLogoutTransport: APIClientTransport {
+    private(set) var logoutCount = 0
+    private var heldLogout: CheckedContinuation<Void, Never>?
+    private var releasedEarly = false
+    private var arrivalWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let url = request.url!
+        guard url.path.hasSuffix("auth/logout") else {
+            fatalError("rota não esperada no teste: \(url.path)")
+        }
+        logoutCount += 1
+        let response = HTTPURLResponse(url: url, statusCode: 204, httpVersion: nil, headerFields: nil)!
+        guard logoutCount == 1 else { return (Data(), response) }
+        arrivalWaiters.forEach { $0.resume() }
+        arrivalWaiters = []
+        if !releasedEarly {
+            await withCheckedContinuation { heldLogout = $0 }
+        }
+        return (Data(), response)
+    }
+
+    /// Volta quando o primeiro logout chegou ao transporte (e está sendo segurado).
+    func waitForLogout() async {
+        guard logoutCount == 0 else { return }
+        await withCheckedContinuation { arrivalWaiters.append($0) }
+    }
+
+    func releaseLogout() {
+        if let heldLogout {
+            heldLogout.resume()
+            self.heldLogout = nil
+        } else {
+            releasedEarly = true
+        }
+    }
+}
+
 @MainActor
 final class SessionStoreTests: XCTestCase {
     private let pushTokenKey = "com.fridgemagnet.push.lastKnownApnsTokenHex"
@@ -168,6 +209,38 @@ final class SessionStoreTests: XCTestCase {
         XCTAssertEqual(store.state, .signedOut)
         XCTAssertNil(KeychainTokenStore.read())
         XCTAssertEqual(clearer.clearCount, 1)
+    }
+
+    func testSignOutEndsLocalSessionBeforeServerAnswers() async {
+        KeychainTokenStore.save(TokenPair(accessToken: "access", refreshToken: "refresh-11"))
+        let transport = HeldLogoutTransport()
+        let device = FakeDevicePushSession(knownToken: "aabbccdd")
+        let clearer = FakeAccountNotificationClearer()
+        let client = APIClient(transport: transport, baseURL: URL(string: "http://test.local")!)
+        let store = SessionStore(apiClient: client, notificationClearer: clearer, devicePush: device)
+
+        let firstSignOut = Task { await store.signOut() }
+        await transport.waitForLogout()
+
+        XCTAssertEqual(store.state, .signedOut, "com o servidor demorando, a conta já saiu da tela")
+        XCTAssertNil(KeychainTokenStore.read(), "com o servidor demorando, a sessão já não fica salva no aparelho")
+
+        // Segundo toque em "Sair da conta" enquanto o primeiro logout espera a rede.
+        await store.signOut()
+        let logoutsAfterSecondTap = await transport.logoutCount
+        XCTAssertEqual(logoutsAfterSecondTap, 1, "o segundo toque não manda outro logout, agora sem o aparelho")
+
+        // Alguém entra de novo antes de o primeiro logout terminar: a sessão nova fica.
+        KeychainTokenStore.save(TokenPair(accessToken: "access-new", refreshToken: "refresh-new"))
+        await transport.releaseLogout()
+        await firstSignOut.value
+
+        XCTAssertEqual(
+            KeychainTokenStore.read()?.refreshToken, "refresh-new",
+            "a resposta atrasada do logout não apaga a sessão de quem entrou depois"
+        )
+        XCTAssertEqual(store.state, .signedOut)
+        XCTAssertEqual(clearer.clearCount, 2)
     }
 
     func testSessionExpiryClearsLocalNotifications() async {

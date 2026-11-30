@@ -23,8 +23,8 @@ import SwiftUI
 /// escondida só aqui, no iOS).
 ///
 /// Sair da conta (achado A2): linha neutra logo depois de Sair da casa, com o mesmo diálogo da
-/// tela sem casa (`signOutConfirmation`); quem decide o fim da sessão é o servidor
-/// (`SessionStore.signOut`).
+/// tela sem casa (`signOutConfirmation`); `SessionStore.signOut` encerra a sessão neste
+/// aparelho de qualquer jeito, e o servidor só revoga a sessão e para de mandar avisos para ele.
 struct HouseholdView: View {
     @Environment(SessionStore.self) private var sessionStore
     @State private var viewModel = HouseholdViewModel()

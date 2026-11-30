@@ -535,10 +535,11 @@ final class PushRegistrationServiceTests: XCTestCase {
         _ = try await client.createSession(provider: .apple, identityToken: "tok", displayName: nil, gender: nil)
         let afterLogin = await transport.requestCount(pathSuffix: "api/v1/devices")
         // `createSession` dispara o reenvio do token guardado antes de `resumeAfterSignIn()`;
-        // quem barra aqui é o estado "conta fora do aparelho", não o esquecimento do token.
+        // quem barra aqui é o token já apagado por `signOutDevice()`: o reenvio não acha nada
+        // guardado e volta antes mesmo de olhar o estado "conta fora do aparelho".
         XCTAssertEqual(
             afterLogin, 1,
-            "o login não reenvia nada enquanto a conta está fora do aparelho (estado ligado por signOutDevice)"
+            "o login não reenvia nada: o token guardado foi apagado por signOutDevice"
         )
 
         service.resumeAfterSignIn()
