@@ -141,16 +141,19 @@ struct HouseholdView: View {
             ),
             titleVisibility: .visible
         ) {
-            Button(
-                isDeletingHousehold ? FMCopy.householdDeleteConfirmButton : FMCopy.householdLeaveConfirmButton,
-                role: .destructive
-            ) {
-                // Captura a escolha antes: fechar o diálogo chama `cancelLeave()`.
-                let choice = viewModel.pendingLeaveConfirmation ?? .leave
-                Task { await viewModel.confirmLeave(choice) }
-            }
-            Button(FMCopy.cancelButtonLabel, role: .cancel) {
-                viewModel.cancelLeave()
+            // A escolha é capturada ao montar o diálogo, no mesmo molde do de remover membro:
+            // fechar o diálogo chama `cancelLeave()` e zera o estado antes de a ação rodar, e o
+            // botão confirma exatamente o que a pessoa leu (incluindo o id da casa a apagar).
+            if let pending = viewModel.pendingLeaveConfirmation {
+                Button(
+                    isDeletingHousehold ? FMCopy.householdDeleteConfirmButton : FMCopy.householdLeaveConfirmButton,
+                    role: .destructive
+                ) {
+                    Task { await viewModel.confirmLeave(pending) }
+                }
+                Button(FMCopy.cancelButtonLabel, role: .cancel) {
+                    viewModel.cancelLeave()
+                }
             }
         } message: {
             Text(isDeletingHousehold ? FMCopy.householdDeleteConfirmMessage : FMCopy.householdLeaveConfirmMessage)
