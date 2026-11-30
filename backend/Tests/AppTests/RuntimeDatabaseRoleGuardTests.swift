@@ -10,9 +10,11 @@ import XCTVapor
 final class RuntimeDatabaseRoleGuardTests: XCTestCase {
     private static let safe = RuntimeRolePrivileges(
         roleName: "fridgemagnet_app",
+        sessionRoleName: "fridgemagnet_app",
         isSuperuser: false,
         bypassesRLS: false,
         canCreateRoles: false,
+        canReplicate: false,
         canActAsTableOwner: false,
         canAssumePrivilegedRole: false
     )
@@ -28,20 +30,29 @@ final class RuntimeDatabaseRoleGuardTests: XCTestCase {
         superuser.isSuperuser = true
         var bypass = Self.safe
         bypass.bypassesRLS = true
+        var sessionNamed = Self.safe
+        sessionNamed.sessionRoleName = "fridgemagnet_owner"
         var creator = Self.safe
         creator.canCreateRoles = true
+        var replicator = Self.safe
+        replicator.canReplicate = true
         var owner = Self.safe
         owner.canActAsTableOwner = true
         var member = Self.safe
         member.canAssumePrivilegedRole = true
 
         XCTAssertEqual(RuntimeDatabaseRoleGuard.violations(of: named), [.ownerRoleName])
+        XCTAssertEqual(
+            RuntimeDatabaseRoleGuard.violations(of: sessionNamed), [.ownerRoleName],
+            "a sessão aberta como dono volta a ele com RESET ROLE"
+        )
         XCTAssertEqual(RuntimeDatabaseRoleGuard.violations(of: superuser), [.superuser])
         XCTAssertEqual(RuntimeDatabaseRoleGuard.violations(of: bypass), [.bypassRLS])
         XCTAssertEqual(
             RuntimeDatabaseRoleGuard.violations(of: creator), [.createRole],
             "até o Postgres 15, CREATEROLE basta para se dar a filiação no dono"
         )
+        XCTAssertEqual(RuntimeDatabaseRoleGuard.violations(of: replicator), [.replication])
         XCTAssertEqual(RuntimeDatabaseRoleGuard.violations(of: owner), [.tableOwner])
         XCTAssertEqual(RuntimeDatabaseRoleGuard.violations(of: member), [.privilegedMembership])
     }
@@ -65,8 +76,39 @@ final class RuntimeDatabaseRoleGuardTests: XCTestCase {
             let sql = try XCTUnwrap(app.db(.psql) as? any SQLDatabase)
             let privileges = try await RuntimeDatabaseRoleGuard.fetchPrivileges(on: sql)
             XCTAssertEqual(privileges.roleName, "fridgemagnet_app")
+            XCTAssertEqual(privileges.sessionRoleName, "fridgemagnet_app")
             XCTAssertEqual(RuntimeDatabaseRoleGuard.violations(of: privileges), [])
         }
+    }
+
+    /// A sessão do dono troca de papel para `pg_database_owner` (o dono do banco é membro
+    /// implícito dele). Esse papel corrente, sozinho, não tem privilégio nenhum que a trava
+    /// meça: não é superusuário, não é dono de tabela e não tem o nome do dono. É o caso de
+    /// um DSN privilegiado com `ALTER ROLE ... SET role = <papel inocente>`. Medindo só o
+    /// `current_user`, a trava deixaria subir; o `session_user` continua sendo o dono, que
+    /// volta a si mesmo com `RESET ROLE`.
+    func testSessionRoleIsMeasuredWhenTheSessionSwitchedToAnInnocentRole() async throws {
+        try await TestSupport.withApp { app in
+            let privileges = try await app.db(.owner).transaction { transactionDB in
+                let sql = try XCTUnwrap(transactionDB as? any SQLDatabase)
+                try await sql.raw("SET LOCAL ROLE pg_database_owner").run()
+                return try await RuntimeDatabaseRoleGuard.fetchPrivileges(on: sql)
+            }
+            XCTAssertEqual(privileges.roleName, "pg_database_owner")
+            XCTAssertEqual(privileges.sessionRoleName, "fridgemagnet_owner")
+            let found = RuntimeDatabaseRoleGuard.violations(of: privileges)
+            XCTAssertTrue(found.contains(.ownerRoleName), "o nome da sessão é o do dono")
+            XCTAssertTrue(found.contains(.tableOwner), "o papel da sessão é dono das tabelas de public")
+        }
+    }
+
+    func testRefusalNamesTheSessionRoleOnlyWhenItDiffers() {
+        let sameRole = UnsafeRuntimeRoleError(roleName: "fridgemagnet_owner", sessionRoleName: nil, violations: [.ownerRoleName])
+        XCTAssertFalse(sameRole.description.contains("sessão aberta como"))
+        let switched = UnsafeRuntimeRoleError(
+            roleName: "pg_database_owner", sessionRoleName: "fridgemagnet_owner", violations: [.ownerRoleName]
+        )
+        XCTAssertTrue(switched.description.contains("pg_database_owner (sessão aberta como fridgemagnet_owner)"))
     }
 
     func testSchemaOwnerConnectionIsSeenAsTableOwner() async throws {

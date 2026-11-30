@@ -209,11 +209,12 @@ func configure(_ app: Application) async throws {
     }
 
     // MARK: Trava de papel de banco no boot (A17).
-    // Mede o privilégio real do papel de runtime no catálogo do Postgres — superusuário,
-    // BYPASSRLS, CREATEROLE, dono (ou membro do dono) das tabelas, ou membro de papel privilegiado — e
-    // recusa subir. Em todo ambiente: em `.testing` é o que impede a suíte de passar os
-    // testes de isolamento contra um papel que não é isolado. O erro sobe de `configure` e
-    // o `Entrypoint` encerra o processo.
+    // Mede o privilégio real do papel de runtime no catálogo do Postgres, tanto o papel
+    // corrente quanto o que abriu a sessão — superusuário, BYPASSRLS, CREATEROLE, REPLICATION,
+    // dono (ou membro do dono) das tabelas, ou membro de papel privilegiado — e recusa subir.
+    // Em todo ambiente: em `.testing` é o que impede a suíte de passar os testes de
+    // isolamento contra um papel que não é isolado. O erro sobe de `configure` e o
+    // `Entrypoint` encerra o processo.
     guard let runtimeSQL = app.db(.psql) as? SQLDatabase else {
         fatalError("Banco de runtime (.psql) não é um SQLDatabase — impossível conferir o papel")
     }
